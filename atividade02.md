@@ -56,7 +56,7 @@
 
 **5. Operações:**
 - **Fluxo do Evento 1 (SpO2):** Validar (*schema* e limites físicos) -> Filtrar (remover leituras corrompidas) -> Agrupar (por `paciente-leito-A`) -> Agregar (cálculo de média móvel da saturação) -> Detectar (média atingindo um nível crítico) -> Atuar (disparar alerta de enfermagem).
-- **Fluxo do Evento 2 (CO2):** Validar (*schema* e limites físicos) -> Filtrar -> Agrupar (por `quarto-204`) -> Agregar (média móvel da qualidade do ar) -> Detectar (ar saturado/viciado) -> Atuar (ligar exaustor/ar-condicionado).
+- **Fluxo do Evento 2 (CO2):** Validar (*schema* e limites físicos) -> Filtrar -> Agrupar (por `quarto-204`) -> Agregar (média móvel da qualidade do ar) -> Detectar (ar saturado/viciado) -> Atuar (ligar umidificador/ar-condicionado).
 
 **6. Estado e janela:**
 - **Regras:** 
@@ -125,7 +125,7 @@ A CADA 1 minuto FAÇA:
       |--> Regras: Média SpO2 < 90%  OU  Média CO2 > 1000 ppm
       |
       +----(Atuação Regra 1)----> [ PAINEL / PAGER ENFERMAGEM ] (Risco de vida)
-      +----(Atuação Regra 2)----> [ AR-CONDICIONADO / EXAUSTOR ] (Limpeza do ar)
+      +----(Atuação Regra 2)----> [ AR-CONDICIONADO / UMIDIFICADOR ] (Limpeza do ar)
       |
       | (Armazenamento Assíncrono - via MQTT)
       v
