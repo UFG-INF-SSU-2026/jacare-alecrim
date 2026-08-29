@@ -114,7 +114,7 @@ A CADA 1 minuto FAÇA:
 ```text
 [ DISPOSITIVOS PERIFÉRICOS ]
       |-- (Evento 1: SpO2 - via BLE) ----> [ Oxímetro Wearable ]
-      |-- (Evento 2: CO2 - via Wi-Fi) ---> [ Sensor de Gases ]
+      |-- (Evento 2: CO2 - via BLE) ---> [ Sensor de Gases ]
       |
       v
 [ BORDA (Gateway Raspberry Pi no Quarto) ]
