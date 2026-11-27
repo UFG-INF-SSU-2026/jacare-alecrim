@@ -21,6 +21,11 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+addopts = ["-m", "not live"]
+markers = [
+    "integration: testes de integração locais (offline)",
+    "live: testes de integração ao vivo contra o ThingSpeak (requer rede e .env)",
+]
 
 [tool.coverage.run]
 source = ["src"]

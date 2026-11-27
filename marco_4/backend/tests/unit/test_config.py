@@ -54,7 +54,7 @@ def test_settings_reject_invalid_configuration(values: SettingsOverrides) -> Non
 def test_settings_loads_root_env_from_another_working_directory(
     settings_env: dict[str, str | None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    expected = Path(__file__).resolve().parent.parent / ".env"
+    expected = Path(__file__).resolve().parents[2] / ".env"
 
     def load_env(path: Path) -> dict[str, str]:
         assert path == expected

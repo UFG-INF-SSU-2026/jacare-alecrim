@@ -1,0 +1,51 @@
+name: jacare-alecrim
+
+x-simulacao: &simulacao
+  platform: linux/amd64
+  init: true
+  restart: "on-failure:3"
+  depends_on:
+    backend:
+      condition: service_healthy
+
+services:
+  backend:
+    build: ./backend
+    env_file:
+      - path: ./backend/.env
+        required: false
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "from urllib.request import urlopen; urlopen('http://backend:8000/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  sensores:
+    <<: *simulacao
+    build:
+      context: ./wokwi
+      dockerfile: ESP32_Sensores/Dockerfile
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./wokwi/ESP32_Sensores/diagram.json
+          target: /sim/ESP32_Sensores/diagram.json
+    environment:
+      WOKWI_CLI_TOKEN: ${WOKWI_CLI_TOKEN:-}
+      MQTT_CLIENT_ID: ${SENSORES_MQTT_CLIENT_ID:-}
+      MQTT_USERNAME: ${SENSORES_MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${SENSORES_MQTT_PASSWORD:-}
+
+  atuadores:
+    <<: *simulacao
+    build:
+      context: ./wokwi
+      dockerfile: ESP32_Atuadores/Dockerfile
+    environment:
+      WOKWI_CLI_TOKEN: ${WOKWI_CLI_TOKEN:-}
+      MQTT_CLIENT_ID: ${ATUADORES_MQTT_CLIENT_ID:-}
+      MQTT_USERNAME: ${ATUADORES_MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${ATUADORES_MQTT_PASSWORD:-}

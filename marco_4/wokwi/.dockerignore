@@ -1,0 +1,9 @@
+**
+!scripts/
+!scripts/inject_env.py
+!ESP32_*/
+!ESP32_*/platformio.ini
+!ESP32_*/wokwi.toml
+!ESP32_*/diagram.json
+!ESP32_*/src/
+!ESP32_*/src/*.cpp
