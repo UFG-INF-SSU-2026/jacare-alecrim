@@ -10,22 +10,30 @@ Este projeto simula um sistema de Internet das Coisas (IoT) de ponta a ponta. El
 - **Simulador:** Wokwi Simulator Extension.
 - **Nuvem / Banco de Dados:** ThingSpeak (MathWorks).
 
-## Configurações Necessárias para Integração
+## Configuração e segredos
 
-Para que o projeto se conecte à nuvem e funcione corretamente, é necessário possuir uma conta no [ThingSpeak](https://thingspeak.com/) e configurar as chaves de API.
+Os firmwares se comunicam com o ThingSpeak por **MQTT** (TLS, porta 8883), cada
+placa com seu próprio *MQTT Device*. As credenciais **não ficam no código**: são
+injetadas no build por `scripts/inject_env.py`.
 
-1. Crie um novo **Channel** no ThingSpeak.
-2. Habilite **6 Fields** nas configurações do canal.
-3. Obtenha o seu `Channel ID`, a `Write API Key` e a `Read API Key`.
-4. No arquivo `src/main.cpp`, substitua as credenciais pelas suas:
+1. No ThingSpeak, crie um MQTT Device por placa (Sensores com Publish no canal
+   3499366 e Subscribe no 3540202; Atuadores o inverso).
+2. Em `ESP32_Sensores/` e `ESP32_Atuadores/`, copie `.env.example` para `.env`
+   e preencha `MQTT_CLIENT_ID`, `MQTT_USERNAME` e `MQTT_PASSWORD`.
+3. Compile normalmente. Sem as variáveis o build falha com `#error`. Variáveis
+   do ambiente (ex.: CI) prevalecem sobre o `.env`, que é ignorado pelo git.
 
-```cpp
-unsigned long myChannelNumber = SEU_CANAL_AQUI;
-const char * myWriteAPIKey = "SUA_WRITE_KEY";
-const char * myReadAPIKey = "SUA_READ_KEY";
-```
+> Credenciais antigas estavam escritas no código e no histórico do git: gere
+> novas no ThingSpeak e revogue as antigas.
 
-> **Nota:** As credenciais de WiFi já estão configuradas para o ambiente de simulação (`Wokwi-GUEST`), não as altere.
+As credenciais de WiFi (`Wokwi-GUEST`) são do simulador e não devem ser alteradas.
+
+## Janela deslizante (sensores)
+
+Temperatura, umidade e gás são publicados como a **média das últimas 5 leituras
+válidas** (`WINDOW_SIZE` em `ESP32_Sensores/src/main.cpp`), suavizando ruído.
+Leituras inválidas ou `NaN` são descartadas e não entram na janela; a
+verificação do comportamento dos atuadores usa a leitura crua mais recente.
 
 ## Contrato Utilizado (ThingSpeak API v1)
 
