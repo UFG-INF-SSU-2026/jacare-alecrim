@@ -1,0 +1,33 @@
+name: CI backend
+
+on:
+  push:
+    branches: [main]
+    paths: ["marco_4/**", ".github/workflows/backend-ci.yml"]
+  pull_request:
+    paths: ["marco_4/**", ".github/workflows/backend-ci.yml"]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: marco_4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - name: Lint
+        run: uv run ruff check src tests
+      - name: Formatação
+        run: uv run ruff format --check src tests
+      - name: Testes e cobertura (mínimo 95%)
+        run: uv run pytest --cov --cov-report=term-missing --cov-report=xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-xml
+          path: marco_4/coverage.xml
