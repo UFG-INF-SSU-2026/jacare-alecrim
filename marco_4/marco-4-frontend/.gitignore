@@ -1,0 +1,60 @@
+# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
+
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Expo & Web builds
+.expo/
+.expo-shared/
+dist/
+web-build/
+expo-env.d.ts
+
+# Generated native folders (Expo CNG)
+/ios
+/android
+
+# Native signing & build artifacts
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
+
+# Metro & tool caches
+.metro-health-check*
+.cache/
+.eslintcache
+
+# Testing & coverage
+coverage/
+.jest/
+
+# Logs & debug
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+pnpm-debug.log*
+
+# TypeScript
+*.tsbuildinfo
+
+# Environment variables (keep template tracked)
+.env
+.env.*
+!.env.example
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+*.swp
+*.swo
+
+# Expo reset-project backup
+example/

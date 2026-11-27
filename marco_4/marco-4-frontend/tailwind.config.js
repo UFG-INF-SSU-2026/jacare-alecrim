@@ -1,0 +1,60 @@
+/** @type {import('tailwindcss').Config} */
+module.exports = {
+  content: ['./src/**/*.{js,jsx,ts,tsx}'],
+  presets: [require('nativewind/preset')],
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        clinical: {
+          canvas: 'var(--clinical-canvas)',
+          surface: 'var(--clinical-surface)',
+          elevated: 'var(--clinical-surface-elevated)',
+          muted: 'var(--clinical-surface-muted)',
+          border: 'var(--clinical-border)',
+          'border-strong': 'var(--clinical-border-strong)',
+          ink: 'var(--clinical-text-primary)',
+          'ink-secondary': 'var(--clinical-text-secondary)',
+          'ink-muted': 'var(--clinical-text-muted)',
+          accent: 'var(--clinical-accent)',
+          'accent-soft': 'var(--clinical-accent-soft)',
+          'accent-on-solid': 'var(--clinical-accent-on-solid)',
+        },
+        status: {
+          'normal-fg': 'var(--status-normal-fg)',
+          'normal-bg': 'var(--status-normal-bg)',
+          'normal-border': 'var(--status-normal-border)',
+          'normal-solid': 'var(--status-normal-solid)',
+          'warning-fg': 'var(--status-warning-fg)',
+          'warning-bg': 'var(--status-warning-bg)',
+          'warning-border': 'var(--status-warning-border)',
+          'warning-solid': 'var(--status-warning-solid)',
+          'critical-fg': 'var(--status-critical-fg)',
+          'critical-bg': 'var(--status-critical-bg)',
+          'critical-border': 'var(--status-critical-border)',
+          'critical-solid': 'var(--status-critical-solid)',
+          'stale-fg': 'var(--status-stale-fg)',
+          'stale-bg': 'var(--status-stale-bg)',
+          'stale-border': 'var(--status-stale-border)',
+          'stale-solid': 'var(--status-stale-solid)',
+        },
+      },
+      fontFamily: {
+        clinical: ['var(--font-clinical-sans)'],
+        mono: ['var(--font-clinical-mono)'],
+      },
+      borderRadius: {
+        'clinical-xs': '4px',
+        'clinical-sm': '6px',
+        'clinical-md': '10px',
+        'clinical-lg': '14px',
+      },
+      screens: {
+        medium: '640px',
+        expanded: '1024px',
+        wide: '1400px',
+      },
+    },
+  },
+  plugins: [],
+};

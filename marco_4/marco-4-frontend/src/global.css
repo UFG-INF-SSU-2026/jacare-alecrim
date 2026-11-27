@@ -1,0 +1,128 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Clinical Design System CSS Variables — synchronized with src/theme/colors.ts.
+ * Daylight Clinical Mode is the default (:root); Night Rest Mode activates via
+ * `.dark` or `[data-clinical-theme="nightRest"]` when ambient lux < 30.
+ */
+:root,
+[data-clinical-theme='daylight'] {
+  --font-clinical-sans:
+    Inter, 'SF Pro Text', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI',
+    Roboto, sans-serif;
+  --font-clinical-mono:
+    'JetBrains Mono', 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    'Liberation Mono', monospace;
+
+  /* Legacy font aliases retained for scaffold compatibility */
+  --font-display: var(--font-clinical-sans);
+  --font-mono: var(--font-clinical-mono);
+  --font-rounded: 'SF Pro Rounded', ui-sans-serif, system-ui, sans-serif;
+  --font-serif: Georgia, 'Times New Roman', serif;
+
+  /* Surfaces & Ink */
+  --clinical-canvas: #f3f5f7;
+  --clinical-surface: #ffffff;
+  --clinical-surface-elevated: #ffffff;
+  --clinical-surface-muted: #e9eef3;
+  --clinical-border: #d8e0e8;
+  --clinical-border-strong: #b8c5d2;
+  --clinical-text-primary: #0f1c26;
+  --clinical-text-secondary: #475b6b;
+  --clinical-text-muted: #5c6f7e;
+
+  /* Accent */
+  --clinical-accent: #0b6e75;
+  --clinical-accent-soft: #e6f3f4;
+  --clinical-accent-on-solid: #ffffff;
+
+  /* Semantic Status: Normal */
+  --status-normal-fg: #0e7454;
+  --status-normal-bg: #e6f4ef;
+  --status-normal-border: #9ad7c1;
+  --status-normal-solid: #0e7454;
+
+  /* Semantic Status: Warning */
+  --status-warning-fg: #9a4a06;
+  --status-warning-bg: #fef4e5;
+  --status-warning-border: #efc072;
+  --status-warning-solid: #a44d04;
+
+  /* Semantic Status: Critical */
+  --status-critical-fg: #b41e22;
+  --status-critical-bg: #fdecec;
+  --status-critical-border: #f0a3a5;
+  --status-critical-solid: #c62828;
+
+  /* Semantic Status: Stale */
+  --status-stale-fg: #4e5a68;
+  --status-stale-bg: #eceff3;
+  --status-stale-border: #c4cdd8;
+  --status-stale-solid: #5b6776;
+}
+
+.dark,
+[data-clinical-theme='nightRest'] {
+  /* Surfaces & Ink (Low-Glare Nocturnal Navy + Warm Parchment) */
+  --clinical-canvas: #0b121b;
+  --clinical-surface: #131e2b;
+  --clinical-surface-elevated: #1a2838;
+  --clinical-surface-muted: #0f1824;
+  --clinical-border: #233345;
+  --clinical-border-strong: #354b63;
+  --clinical-text-primary: #eae2d3;
+  --clinical-text-secondary: #a3b0bd;
+  --clinical-text-muted: #7e8e9e;
+
+  /* Accent (Warm Bedside Amber-Ochre) */
+  --clinical-accent: #e0a458;
+  --clinical-accent-soft: #282015;
+  --clinical-accent-on-solid: #0b121b;
+
+  /* Semantic Status: Normal */
+  --status-normal-fg: #45c49b;
+  --status-normal-bg: #102924;
+  --status-normal-border: #1f5445;
+  --status-normal-solid: #16795a;
+
+  /* Semantic Status: Warning */
+  --status-warning-fg: #f2b441;
+  --status-warning-bg: #2b200f;
+  --status-warning-border: #6e4e18;
+  --status-warning-solid: #c97a10;
+
+  /* Semantic Status: Critical */
+  --status-critical-fg: #f87171;
+  --status-critical-bg: #2f1418;
+  --status-critical-border: #85252b;
+  --status-critical-solid: #c82834;
+
+  /* Semantic Status: Stale */
+  --status-stale-fg: #94a3b8;
+  --status-stale-bg: #19222e;
+  --status-stale-border: #374659;
+  --status-stale-solid: #475569;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * Calm circadian crossfade (350ms) between Daylight Clinical Mode and Night Rest Mode.
+ * Scoped to surface, border, and ink colors only so layout and chart pointers stay snappy.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  html[data-clinical-theme],
+  html[data-clinical-theme] body,
+  html[data-clinical-theme] div,
+  html[data-clinical-theme] nav,
+  html[data-clinical-theme] section,
+  html[data-clinical-theme] button {
+    transition-property: background-color, border-color, color;
+    transition-duration: 350ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}

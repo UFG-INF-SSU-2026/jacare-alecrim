@@ -1,0 +1,446 @@
+import {
+  classifyCO2,
+  classifyGasIndex,
+  classifyHumidity,
+  classifyTemperature,
+  evaluateAirConditionerActuator,
+  evaluateCO2Window,
+  evaluateEnvironment,
+  evaluateHumidifierActuator,
+  evaluateRoomActuators,
+} from '@/domain/environmentEvaluator';
+import { deduplicateBySeqId, parseNumericValue } from '@/domain/types';
+import {
+  classifyHeartRate,
+  classifySpO2,
+  evaluateNursingCallPanel,
+  evaluateSpO2Window,
+  evaluateVitals,
+} from '@/domain/vitalsEvaluator';
+
+describe('Domain parsing & deduplication helpers', () => {
+  it('safely parses valid numeric values and rejects null/undefined/NaN/booleans', () => {
+    expect(parseNumericValue(98)).toBe(98);
+    expect(parseNumericValue('94.5')).toBe(94.5);
+    expect(parseNumericValue(' 800 ')).toBe(800);
+    expect(parseNumericValue(0)).toBe(0);
+
+    expect(parseNumericValue(null)).toBeNull();
+    expect(parseNumericValue(undefined)).toBeNull();
+    expect(parseNumericValue('')).toBeNull();
+    expect(parseNumericValue('   ')).toBeNull();
+    expect(parseNumericValue('nan')).toBeNull();
+    expect(parseNumericValue('NaN')).toBeNull();
+    expect(parseNumericValue(Number.NaN)).toBeNull();
+    expect(parseNumericValue(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(parseNumericValue(true)).toBeNull();
+    expect(parseNumericValue('abc')).toBeNull();
+  });
+
+  it('deduplicates readings by seq_id and entry_id while preserving order', () => {
+    const result = deduplicateBySeqId([
+      { seq_id: 's1', value: 96 },
+      { seq_id: 's1', value: 80 },
+      { entry_id: 10, value: 95 },
+      { entry_id: 10, value: 82 },
+      { value: 97 },
+    ]);
+
+    expect(result.items).toHaveLength(3);
+    expect(result.duplicateCount).toBe(2);
+    expect(result.items.map((item) => item.value)).toEqual([96, 95, 97]);
+  });
+});
+
+describe('vitalsEvaluator — SpO2 & Heart Rate', () => {
+  describe('classifySpO2 boundary values', () => {
+    it.each([
+      [100, 'normal'],
+      [98, 'normal'],
+      [95, 'normal'],
+      ['95.0', 'normal'],
+      [94.9, 'warning'],
+      [94, 'warning'],
+      [92, 'warning'],
+      [90, 'warning'],
+      ['90', 'warning'],
+      [89.9, 'critical'],
+      [89, 'critical'],
+      [82, 'critical'],
+      [0, 'critical'],
+    ] as const)('classifies SpO2 %p as %s', (input, expected) => {
+      expect(classifySpO2(input)).toBe(expected);
+    });
+
+    it.each([null, undefined, '', 'nan', 'NaN', Number.NaN, -1, 100.1, Number.POSITIVE_INFINITY])(
+      'returns stale for invalid or missing SpO2 %p',
+      (input) => {
+        expect(classifySpO2(input)).toBe('stale');
+      }
+    );
+  });
+
+  describe('classifyHeartRate boundary values', () => {
+    it.each([
+      [60, 'normal'],
+      [75, 'normal'],
+      [100, 'normal'],
+      [50, 'warning'],
+      [59, 'warning'],
+      [101, 'warning'],
+      [120, 'warning'],
+      [49, 'critical'],
+      [121, 'critical'],
+      [null, 'stale'],
+      [undefined, 'stale'],
+      ['nan', 'stale'],
+      [0, 'stale'],
+      [-10, 'stale'],
+    ] as const)('classifies heart rate %p as %s', (input, expected) => {
+      expect(classifyHeartRate(input)).toBe(expected);
+    });
+  });
+
+  describe('evaluateSpO2Window & evaluateVitals', () => {
+    it('handles an empty array safely without triggering emergency', () => {
+      const result = evaluateSpO2Window([]);
+      expect(result).toEqual({
+        status: 'stale',
+        latestSpo2: null,
+        windowAverage: null,
+        sampleCount: 0,
+        windowSampleCount: 0,
+        duplicateCount: 0,
+        latestTimestampMs: null,
+        isStale: true,
+        nursingEmergencyTriggered: false,
+      });
+
+      const panel = evaluateNursingCallPanel(result);
+      expect(panel.active).toBe(false);
+      expect(panel.status).toBe('stale');
+      expect(panel.command).toBe('standby');
+    });
+
+    it('handles readings with missing, null, or NaN SpO2 fields gracefully', () => {
+      const vitals = evaluateVitals([
+        { seq_id: 1, spo2: null, heartRate: null, created_at: '2026-11-27T00:00:00Z' },
+        { seq_id: 2, spo2: 'nan', heartRate: 'nan', created_at: '2026-11-27T00:00:10Z' },
+        { seq_id: 3, fields: { spo2: null, heart_rate: null } },
+      ]);
+
+      expect(vitals.spo2.status).toBe('stale');
+      expect(vitals.spo2.windowAverage).toBeNull();
+      expect(vitals.spo2.nursingEmergencyTriggered).toBe(false);
+      expect(vitals.heartRate).toEqual({ latestBpm: null, status: 'stale' });
+      expect(vitals.nursingCallPanel.active).toBe(false);
+      expect(vitals.alerts).toHaveLength(0);
+    });
+
+    it('computes 30-second sliding-window average and triggers Nursing Emergency Call Panel when < 90%', () => {
+      const base = Date.parse('2026-11-27T00:00:00Z');
+      const vitals = evaluateVitals(
+        [
+          // Older than 30s before latest -> excluded from 30s window
+          { seq_id: 1, spo2: 99, heartRate: 72, timestamp: base },
+          { seq_id: 2, spo2: 98, heartRate: 74, timestamp: base + 10_000 },
+          // Within 30s of latest (base + 50_000 -> window [20_000, 50_000])
+          { seq_id: 3, spo2: 89, heartRate: 112, timestamp: base + 25_000 },
+          { seq_id: 4, spo2: 88, heartRate: 118, timestamp: base + 40_000 },
+          // Duplicate seq_id should be ignored
+          { seq_id: 4, spo2: 99, heartRate: 70, timestamp: base + 41_000 },
+          { seq_id: 5, spo2: 89, heartRate: 122, timestamp: base + 50_000 },
+        ],
+        { nowMs: base + 55_000 }
+      );
+
+      expect(vitals.spo2.duplicateCount).toBe(1);
+      expect(vitals.spo2.sampleCount).toBe(5);
+      expect(vitals.spo2.windowSampleCount).toBe(3);
+      expect(vitals.spo2.windowAverage).toBe(88.67);
+      expect(vitals.spo2.status).toBe('critical');
+      expect(vitals.spo2.isStale).toBe(false);
+      expect(vitals.spo2.nursingEmergencyTriggered).toBe(true);
+
+      expect(vitals.heartRate).toEqual({ latestBpm: 122, status: 'critical' });
+      expect(vitals.nursingCallPanel.active).toBe(true);
+      expect(vitals.nursingCallPanel.status).toBe('critical');
+      expect(vitals.nursingCallPanel.command).toBe('acionar_emergencia');
+      expect(vitals.alerts).toHaveLength(1);
+      expect(vitals.alerts[0].code).toBe('acionar_emergencia');
+    });
+
+    it('keeps 89.99% unrounded window average strictly Critical and 90.0% as Warning', () => {
+      const below90 = evaluateSpO2Window([
+        { spo2: 89.99 },
+        { spo2: 89.99 },
+      ]);
+      expect(below90.status).toBe('critical');
+      expect(below90.nursingEmergencyTriggered).toBe(true);
+
+      const exact90 = evaluateSpO2Window([
+        { spo2: 90 },
+        { spo2: 90 },
+      ]);
+      expect(exact90.status).toBe('warning');
+      expect(exact90.nursingEmergencyTriggered).toBe(false);
+
+      const exact95 = evaluateSpO2Window([
+        { spo2: 95 },
+        { spo2: 95 },
+      ]);
+      expect(exact95.status).toBe('normal');
+      expect(exact95.nursingEmergencyTriggered).toBe(false);
+    });
+
+    it('flags stale telemetry when latest event timestamp exceeds watermark tolerance', () => {
+      const base = Date.parse('2026-11-27T00:00:00Z');
+      const result = evaluateSpO2Window(
+        [{ seq_id: 1, spo2: 97, timestamp: base }],
+        { nowMs: base + 120_000, staleAfterMs: 60_000 }
+      );
+
+      expect(result.status).toBe('normal');
+      expect(result.isStale).toBe(true);
+    });
+  });
+});
+
+describe('environmentEvaluator — CO2, Room Climate & Actuators', () => {
+  describe('classifyCO2 boundary values', () => {
+    it.each([
+      [0, 'normal'],
+      [420, 'normal'],
+      [800, 'normal'],
+      ['800', 'normal'],
+      [800.1, 'warning'],
+      [801, 'warning'],
+      [950, 'warning'],
+      [1000, 'warning'],
+      ['1000.0', 'warning'],
+      [1000.1, 'critical'],
+      [1001, 'critical'],
+      [1500, 'critical'],
+    ] as const)('classifies CO2 %p ppm as %s', (input, expected) => {
+      expect(classifyCO2(input)).toBe(expected);
+    });
+
+    it.each([null, undefined, '', 'nan', 'NaN', Number.NaN, -1, Number.POSITIVE_INFINITY])(
+      'returns stale for invalid or missing CO2 %p',
+      (input) => {
+        expect(classifyCO2(input)).toBe('stale');
+      }
+    );
+  });
+
+  describe('Temperature, Humidity, and Gas/Odor boundary values', () => {
+    it('classifies temperature boundaries accurately', () => {
+      expect(classifyTemperature(20)).toBe('normal');
+      expect(classifyTemperature(24)).toBe('normal');
+      expect(classifyTemperature(19.9)).toBe('warning');
+      expect(classifyTemperature(18)).toBe('warning');
+      expect(classifyTemperature(24.1)).toBe('warning');
+      expect(classifyTemperature(27)).toBe('warning');
+      expect(classifyTemperature(17.9)).toBe('critical');
+      expect(classifyTemperature(27.1)).toBe('critical');
+      expect(classifyTemperature('nan')).toBe('stale');
+      expect(classifyTemperature(null)).toBe('stale');
+    });
+
+    it('classifies humidity boundaries accurately', () => {
+      expect(classifyHumidity(40)).toBe('normal');
+      expect(classifyHumidity(60)).toBe('normal');
+      expect(classifyHumidity(39.9)).toBe('warning');
+      expect(classifyHumidity(30)).toBe('warning');
+      expect(classifyHumidity(60.1)).toBe('warning');
+      expect(classifyHumidity(70)).toBe('warning');
+      expect(classifyHumidity(29.9)).toBe('critical');
+      expect(classifyHumidity(70.1)).toBe('critical');
+      expect(classifyHumidity(-1)).toBe('stale');
+      expect(classifyHumidity(101)).toBe('stale');
+      expect(classifyHumidity(undefined)).toBe('stale');
+    });
+
+    it('classifies gas/odor index boundaries accurately', () => {
+      expect(classifyGasIndex(0)).toBe('normal');
+      expect(classifyGasIndex(200)).toBe('normal');
+      expect(classifyGasIndex(201)).toBe('warning');
+      expect(classifyGasIndex(400)).toBe('warning');
+      expect(classifyGasIndex(401)).toBe('critical');
+      expect(classifyGasIndex(-5)).toBe('stale');
+      expect(classifyGasIndex(null)).toBe('stale');
+    });
+  });
+
+  describe('evaluateCO2Window & evaluateEnvironment', () => {
+    it('handles an empty array safely', () => {
+      const env = evaluateEnvironment([]);
+      expect(env.co2).toEqual({
+        status: 'stale',
+        latestCo2: null,
+        windowAverage: null,
+        sampleCount: 0,
+        windowSampleCount: 0,
+        duplicateCount: 0,
+        latestTimestampMs: null,
+        isStale: true,
+        exhaustTriggered: false,
+        hygieneAlertActive: false,
+      });
+      expect(env.temperature).toEqual({ value: null, status: 'stale' });
+      expect(env.humidity).toEqual({ value: null, status: 'stale' });
+      expect(env.gasIndex).toEqual({ value: null, status: 'stale' });
+      expect(env.alerts).toHaveLength(0);
+    });
+
+    it('handles backend Channel 3499366 readings with missing/null/nan sensor fields', () => {
+      const env = evaluateEnvironment([
+        {
+          entry_id: 101,
+          created_at: '2026-11-27T00:00:00Z',
+          fields: {
+            field1: 'nan',
+            field2: null,
+            field3: '150',
+          },
+        },
+      ]);
+
+      expect(env.co2.status).toBe('stale');
+      expect(env.temperature).toEqual({ value: null, status: 'stale' });
+      expect(env.humidity).toEqual({ value: null, status: 'stale' });
+      expect(env.gasIndex).toEqual({ value: 150, status: 'normal' });
+    });
+
+    it('computes 5-minute CO2 sliding window, deduplicates seq_id, and triggers exhaust > 1000 ppm', () => {
+      const base = Date.parse('2026-11-27T00:00:00Z');
+      const env = evaluateEnvironment(
+        [
+          // Older than 5 minutes before latest (base + 6 min -> window [1 min, 6 min])
+          { seq_id: 'c1', co2: 500, timestamp: base },
+          { seq_id: 'c2', co2: 1050, temperature: 22.5, humidity: 50, timestamp: base + 120_000 },
+          // Duplicate seq_id ignored
+          { seq_id: 'c2', co2: 400, timestamp: base + 125_000 },
+          { seq_id: 'c3', co2: 1150, temperature: 23.0, humidity: 48, timestamp: base + 360_000 },
+        ],
+        { nowMs: base + 370_000 }
+      );
+
+      expect(env.co2.duplicateCount).toBe(1);
+      expect(env.co2.sampleCount).toBe(3);
+      expect(env.co2.windowSampleCount).toBe(2);
+      expect(env.co2.windowAverage).toBe(1100);
+      expect(env.co2.status).toBe('critical');
+      expect(env.co2.exhaustTriggered).toBe(true);
+      expect(env.co2.hygieneAlertActive).toBe(true);
+      expect(env.co2.isStale).toBe(false);
+      expect(env.alerts.map((a) => a.code)).toContain('aumentar_exaustao');
+    });
+
+    it('keeps exact 1000 ppm average as Warning and 1000.01 ppm as Critical', () => {
+      const at1000 = evaluateCO2Window([{ co2: 1000 }, { co2: 1000 }]);
+      expect(at1000.status).toBe('warning');
+      expect(at1000.exhaustTriggered).toBe(false);
+
+      const above1000 = evaluateCO2Window([{ co2: 1000.01 }, { co2: 1000.01 }]);
+      expect(above1000.status).toBe('critical');
+      expect(above1000.exhaustTriggered).toBe(true);
+    });
+  });
+
+  describe('Computed actuator states (AC, Humidifier, Nursing Emergency Call Panel)', () => {
+    it('returns stale/inactive for all actuators when no telemetry exists', () => {
+      const actuators = evaluateRoomActuators({
+        environment: evaluateEnvironment([]),
+      });
+
+      expect(actuators.airConditioner.active).toBe(false);
+      expect(actuators.airConditioner.status).toBe('stale');
+      expect(actuators.humidifier.active).toBe(false);
+      expect(actuators.humidifier.status).toBe('stale');
+      expect(actuators.nursingCallPanel.active).toBe(false);
+      expect(actuators.nursingCallPanel.status).toBe('stale');
+    });
+
+    it('keeps all actuators in standby when vitals and room climate are normal', () => {
+      const environment = evaluateEnvironment([
+        { co2: 620, temperature: 22.0, humidity: 50, gasIndex: 40 },
+      ]);
+      const spo2 = evaluateSpO2Window([{ spo2: 98 }]);
+      const actuators = evaluateRoomActuators({
+        environment,
+        spo2,
+        actuatorTelemetry: { fields: { field1: 0, field2: 0, field3: 0 } },
+      });
+
+      expect(actuators.airConditioner.active).toBe(false);
+      expect(actuators.airConditioner.status).toBe('normal');
+      expect(actuators.airConditioner.source).toBe('standby');
+
+      expect(actuators.humidifier.active).toBe(false);
+      expect(actuators.humidifier.status).toBe('normal');
+
+      expect(actuators.nursingCallPanel.active).toBe(false);
+      expect(actuators.nursingCallPanel.status).toBe('normal');
+    });
+
+    it('activates AC Exhaust and Humidifier on critical CO2 (> 1000 ppm) and Nursing Panel on critical SpO2 (< 90%)', () => {
+      const environment = evaluateEnvironment([
+        { co2: 1200, temperature: 22.5, humidity: 48 },
+      ]);
+      const spo2 = evaluateSpO2Window([{ spo2: 87 }]);
+      const actuators = evaluateRoomActuators({ environment, spo2 });
+
+      expect(actuators.airConditioner.active).toBe(true);
+      expect(actuators.airConditioner.status).toBe('actuatorActive');
+      expect(actuators.airConditioner.command).toBe('aumentar_exaustao');
+      expect(actuators.airConditioner.source).toBe('rule');
+
+      expect(actuators.humidifier.active).toBe(true);
+      expect(actuators.humidifier.status).toBe('actuatorActive');
+      expect(actuators.humidifier.command).toBe('umidificar');
+
+      expect(actuators.nursingCallPanel.active).toBe(true);
+      expect(actuators.nursingCallPanel.status).toBe('critical');
+      expect(actuators.nursingCallPanel.command).toBe('acionar_emergencia');
+    });
+
+    it('activates AC on warm temperature (> 24°C) and Humidifier on dry air (< 40%)', () => {
+      const environment = evaluateEnvironment([
+        { co2: 650, temperature: 25.5, humidity: 34 },
+      ]);
+
+      const ac = evaluateAirConditionerActuator(environment);
+      const hum = evaluateHumidifierActuator(environment);
+
+      expect(ac.active).toBe(true);
+      expect(ac.command).toBe('resfriar');
+      expect(ac.source).toBe('rule');
+
+      expect(hum.active).toBe(true);
+      expect(hum.command).toBe('umidificar');
+      expect(hum.source).toBe('rule');
+    });
+
+    it('reflects live backend Channel 3540202 actuator telemetry states (0/1)', () => {
+      const environment = evaluateEnvironment([
+        { co2: 600, temperature: 22.0, humidity: 50 },
+      ]);
+
+      const ac = evaluateAirConditionerActuator(environment, {
+        fields: { field1: 1, field2: 0, field3: 0 },
+      });
+      const hum = evaluateHumidifierActuator(environment, {
+        fields: { field1: 0, field2: 1, field3: 0 },
+      });
+
+      expect(ac.active).toBe(true);
+      expect(ac.source).toBe('telemetry');
+      expect(ac.command).toBe('ligado');
+
+      expect(hum.active).toBe(true);
+      expect(hum.source).toBe('telemetry');
+      expect(hum.command).toBe('ligado');
+    });
+  });
+});
