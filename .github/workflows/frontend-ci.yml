@@ -1,0 +1,34 @@
+name: CI frontend
+
+on:
+  push:
+    branches: [main]
+    paths: ["marco_4/marco-4-frontend/**", ".github/workflows/frontend-ci.yml"]
+  pull_request:
+    paths: ["marco_4/marco-4-frontend/**", ".github/workflows/frontend-ci.yml"]
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: marco_4/marco-4-frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: marco_4/marco-4-frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Lint
+        run: pnpm lint
+      - name: Typecheck
+        run: pnpm typecheck
+      # Os testes de integração (test:integration) dependem do backend com
+      # dados ao vivo do ThingSpeak e por isso não rodam no CI.
+      - name: Testes unitários
+        run: pnpm test --ci
