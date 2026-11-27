@@ -3,31 +3,45 @@ name: CI backend
 on:
   push:
     branches: [main]
-    paths: ["marco_4/**", ".github/workflows/backend-ci.yml"]
+    paths: ["marco_4/backend/**", ".github/workflows/backend-ci.yml"]
   pull_request:
-    paths: ["marco_4/**", ".github/workflows/backend-ci.yml"]
+    paths: ["marco_4/backend/**", ".github/workflows/backend-ci.yml"]
 
 jobs:
   backend:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: marco_4
+        working-directory: marco_4/backend
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          cache-dependency-glob: marco_4/backend/uv.lock
       - run: uv python install 3.12
       - run: uv sync --frozen
       - name: Lint
         run: uv run ruff check src tests
       - name: Formatação
         run: uv run ruff format --check src tests
-      - name: Testes e cobertura (mínimo 95%)
-        run: uv run pytest --cov --cov-report=term-missing --cov-report=xml
+      # Testes ao vivo (marker "live") ficam de fora via addopts do pyproject.
+      - name: Testes unitários
+        run: uv run pytest tests/unit --cov --cov-fail-under=0
+      - name: Testes de integração (offline)
+        run: uv run pytest tests/integration --cov --cov-append --cov-fail-under=0 --cov-report=term-missing --cov-report=xml
+      - name: Cobertura combinada (mínimo 95%)
+        run: uv run coverage report --fail-under=95
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: coverage-xml
-          path: marco_4/coverage.xml
+          path: marco_4/backend/coverage.xml
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: backend
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build da imagem do backend
+        run: docker build -t jacare-backend:ci marco_4/backend
