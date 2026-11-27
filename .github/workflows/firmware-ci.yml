@@ -10,6 +10,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         project: [ESP32_Sensores, ESP32_Atuadores]
     env:
