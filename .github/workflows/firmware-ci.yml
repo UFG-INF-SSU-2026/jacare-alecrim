@@ -1,0 +1,32 @@
+name: CI firmware
+
+on:
+  push:
+    paths: ["marco_3/**", ".github/workflows/firmware-ci.yml"]
+  pull_request:
+    paths: ["marco_3/**", ".github/workflows/firmware-ci.yml"]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [ESP32_Sensores, ESP32_Atuadores]
+    env:
+      # Valores fictícios: o CI só valida a compilação. Segredos reais ficam em .env local.
+      MQTT_CLIENT_ID: ci-client
+      MQTT_USERNAME: ci-user
+      MQTT_PASSWORD: ci-password
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ matrix.project }}-${{ hashFiles('marco_3/**/platformio.ini') }}
+      - run: pip install platformio
+      - name: Compilar ${{ matrix.project }}
+        run: pio run -d marco_3/${{ matrix.project }}

@@ -37,9 +37,13 @@ int status = WL_IDLE_STATUS;
 int connectionDelay = 1;
 PubSubClient mqttClient( client );
 
-const char* mqtt_client_id = "JBchHxsRBhkaIBotNRElKC8";
-const char* mqtt_username  = "JBchHxsRBhkaIBotNRElKC8";
-const char* mqtt_password  = "bYk8vCfT7wvFfHtlJP/xSjVK";
+// Segredos injetados em tempo de build (scripts/inject_env.py + .env).
+#if !defined(MQTT_CLIENT_ID) || !defined(MQTT_USERNAME) || !defined(MQTT_PASSWORD)
+#error "Defina MQTT_CLIENT_ID, MQTT_USERNAME e MQTT_PASSWORD no .env (veja .env.example)"
+#endif
+const char* mqtt_client_id = MQTT_CLIENT_ID;
+const char* mqtt_username  = MQTT_USERNAME;
+const char* mqtt_password  = MQTT_PASSWORD;
 
 #define SensoresChannelID 3499366
 #define AtuadoresChannelID 3540202

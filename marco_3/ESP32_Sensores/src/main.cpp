@@ -39,9 +39,13 @@ int status = WL_IDLE_STATUS;
 int connectionDelay = 1;
 PubSubClient mqttClient( client );
 
-const char* mqtt_client_id = "CQwCCDQkLj0ALgUfPRoXEi8";
-const char* mqtt_username  = "CQwCCDQkLj0ALgUfPRoXEi8";
-const char* mqtt_password  = "5AXyB//pVstosEuFmkVDONq/";
+// Segredos injetados em tempo de build (scripts/inject_env.py + .env).
+#if !defined(MQTT_CLIENT_ID) || !defined(MQTT_USERNAME) || !defined(MQTT_PASSWORD)
+#error "Defina MQTT_CLIENT_ID, MQTT_USERNAME e MQTT_PASSWORD no .env (veja .env.example)"
+#endif
+const char* mqtt_client_id = MQTT_CLIENT_ID;
+const char* mqtt_username  = MQTT_USERNAME;
+const char* mqtt_password  = MQTT_PASSWORD;
 
 #define SensoresChannelID 3499366
 #define AtuadoresChannelID 3540202
@@ -50,6 +54,25 @@ const char* mqtt_password  = "5AXyB//pVstosEuFmkVDONq/";
 #define DHTTYPE DHT22
 DHT dht(DHTPIN, DHTTYPE);
 #define MQ2PIN 34         
+
+// Janela deslizante: média das últimas N leituras válidas (buffer circular).
+#define WINDOW_SIZE 5
+struct SlidingWindow {
+  float buf[WINDOW_SIZE];
+  int count = 0;
+  int head = 0;
+  void push(float v) {
+    buf[head] = v;
+    head = (head + 1) % WINDOW_SIZE;
+    if (count < WINDOW_SIZE) count++;
+  }
+  float average() const {
+    float sum = 0.0;
+    for (int i = 0; i < count; i++) sum += buf[i];
+    return count ? sum / count : 0.0;
+  }
+};
+SlidingWindow winT, winH, winPPM;
 
 void mqttPublish(float t, float h, float ppm) {
   String topicString ="channels/" + String(SensoresChannelID) + "/publish";
@@ -185,17 +208,31 @@ void loop() {
   float h = dht.readHumidity();
   float ppm = calcularPPM(analogRead(MQ2PIN));
 
-  if(t < -40.0 || t > 80.0){
+  // Leituras inválidas (inclusive NaN do DHT) são descartadas e não entram na janela.
+  bool tOk = !isnan(t) && t >= -40.0 && t <= 80.0;
+  bool hOk = !isnan(h) && h >= 0.0 && h <= 100.0;
+  bool ppmOk = !isnan(ppm) && ppm >= 0.1 && ppm <= 100000.0;
+
+  if (!tOk) {
     Serial.print("dado invalido de temperatura ");
     Serial.println(t);
-  } else if (h < 0.0 || h > 100.0){
-    Serial.print("dado invalido de humidade");
+  }
+  if (!hOk) {
+    Serial.print("dado invalido de humidade ");
     Serial.println(h);
-  } else if(ppm < 0.1 || ppm > 100000.0){
-    Serial.print("dado invalido de gas inflamavel");
+  }
+  if (!ppmOk) {
+    Serial.print("dado invalido de gas inflamavel ");
     Serial.println(ppm);
-  } else{
-    mqttPublish(t, h, ppm);
+  }
+
+  if (tOk && hOk && ppmOk) {
+    winT.push(t);
+    winH.push(h);
+    winPPM.push(ppm);
+    // Publica a média da janela; t/h/ppm continuam sendo as leituras cruas
+    // usadas abaixo na verificação do comportamento dos atuadores.
+    mqttPublish(winT.average(), winH.average(), winPPM.average());
   }
 
   delay(7000);

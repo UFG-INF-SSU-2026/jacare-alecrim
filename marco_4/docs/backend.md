@@ -55,5 +55,5 @@ externa inválida ou acesso negado · 503 rede indisponível · 504 timeout.
 
 `.github/workflows/backend-ci.yml` (na raiz do repositório) roda, a cada push/PR: `ruff check`, `ruff format
 --check` e `pytest --cov` (falha abaixo de 95%). O firmware tem CI próprio
-(a definir), que compila os dois projetos com
+(`.github/workflows/firmware-ci.yml`), que compila os dois projetos com
 PlatformIO usando segredos fictícios.
