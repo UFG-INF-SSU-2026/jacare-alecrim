@@ -63,6 +63,10 @@ int ligarVent = 0;
 unsigned long ultimoEnvio = 0;
 const unsigned long INTERVALO_MIN_PUBLICACAO_MS = 15000;
 
+#define PIN_AC 2
+#define PIN_UMI 4
+#define PIN_VENT 5
+
 const float LIMITE_AC_PADRAO = 28.0f;
 const float LIMITE_AC_MIN = 16.0f;
 const float LIMITE_AC_MAX = 32.0f;
@@ -237,10 +241,6 @@ void connectWifi() {
   }
   Serial.println("wifi conectado\n");
 }
-
-#define PIN_AC 2       
-#define PIN_UMI 4      
-#define PIN_VENT 5 
 
 void setup() {
   Serial.begin(115200);
