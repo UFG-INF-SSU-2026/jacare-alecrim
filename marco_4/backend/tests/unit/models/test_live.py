@@ -16,6 +16,7 @@ from constants import (
     MQTT_TLS_PORT,
     SENSOR_CHANNEL_ID,
 )
+from models.ac_config import AcThresholdTracker
 from models.contracts import Reading
 from models.live import Live
 
@@ -168,5 +169,26 @@ def test_shutdown_cancels_pending_broadcast_and_prevents_new_tasks() -> None:
         assert not live.sockets
         live.schedule(event)
         assert not live.tasks
+
+    asyncio.run(check())
+
+
+def test_live_schedule_reconciles_ac_threshold_tracker() -> None:
+    async def check() -> None:
+        tracker = AcThresholdTracker()
+        tracker.mark_sent(55, 24.5, "2026-12-09T00:00:00Z")
+        live = Live(Settings(), tracker)
+        event: Reading = {
+            "channel_id": ACTUATOR_CHANNEL_ID,
+            "fields": {"field1": 1, "field4": 24.5, "field5": 55, "field6": 1},
+            "entry_id": 99,
+            "created_at": "2026-12-09T00:00:10Z",
+        }
+        live.schedule(event)
+        await asyncio.gather(*tuple(live.tasks))
+        snapshot = tracker.snapshot()
+        assert snapshot["status"] == "applied"
+        assert snapshot["applied_threshold_c"] == 24.5
+        assert snapshot["device_entry_id"] == 99
 
     asyncio.run(check())

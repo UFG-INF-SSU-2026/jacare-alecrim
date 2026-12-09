@@ -12,6 +12,7 @@ from pathlib import Path
 Import("env")  # noqa: F821  (fornecido pelo PlatformIO/SCons)
 
 REQUIRED = ("MQTT_CLIENT_ID", "MQTT_USERNAME", "MQTT_PASSWORD")
+OPTIONAL = ("TALKBACK_ID", "TALKBACK_API_KEY")
 
 
 def read_dotenv(path: Path) -> dict:
@@ -37,6 +38,9 @@ if missing:
 directory = Path(env.subst("$BUILD_DIR")) / "generated"  # noqa: F821
 directory.mkdir(parents=True, exist_ok=True)
 lines = [f"#define {key} {json.dumps(values[key])}" for key in REQUIRED]
+lines.extend(
+    f"#define {key} {json.dumps(values.get(key) or '')}" for key in OPTIONAL
+)
 header = directory / "mqtt_secrets.h"
 content = "\n".join(lines) + "\n"
 if not header.exists() or header.read_text(encoding="utf-8") != content:

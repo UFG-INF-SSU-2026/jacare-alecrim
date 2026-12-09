@@ -31,11 +31,17 @@ class InjectEnvTest(unittest.TestCase):
             )
             header = self._run_script(project_dir, build_dir)
             self.assertIn(r'#define MQTT_PASSWORD "a\"b/c"', header.read_text(encoding="utf-8"))
+            self.assertIn('#define TALKBACK_ID ""', header.read_text(encoding="utf-8"))
+            self.assertIn('#define TALKBACK_API_KEY ""', header.read_text(encoding="utf-8"))
 
             os.environ["MQTT_PASSWORD"] = "rotated"
+            os.environ["TALKBACK_ID"] = "12345"
+            os.environ["TALKBACK_API_KEY"] = "tb-key"
             self._run_script(project_dir, build_dir)
             content = header.read_text(encoding="utf-8")
             self.assertIn('#define MQTT_PASSWORD "rotated"', content)
+            self.assertIn('#define TALKBACK_ID "12345"', content)
+            self.assertIn('#define TALKBACK_API_KEY "tb-key"', content)
             self.assertNotIn(r'a\"b/c', content)
 
     def test_dotenv_and_env_override_ignoring_empty(self):

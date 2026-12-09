@@ -25,9 +25,19 @@ pytestmark: pytest.MarkDecorator = pytest.mark.integration
 ENV_KEYS: tuple[str, ...] = (
     f"THINGSPEAK_READ_KEY_{SENSOR_CHANNEL_ID}",
     f"THINGSPEAK_READ_KEY_{ACTUATOR_CHANNEL_ID}",
+    "THINGSPEAK_BASE_URL",
     "THINGSPEAK_MQTT_CLIENT_ID",
     "THINGSPEAK_MQTT_USERNAME",
     "THINGSPEAK_MQTT_PASSWORD",
+    "THINGSPEAK_TALKBACK_ID",
+    "THINGSPEAK_TALKBACK_API_KEY",
+    "AUTH_SECRET",
+    "AUTH_VIEWER_USERNAME",
+    "AUTH_VIEWER_PASSWORD",
+    "AUTH_OPERATOR_USERNAME",
+    "AUTH_OPERATOR_PASSWORD",
+    "AUTH_TOKEN_TTL_SECONDS",
+    "CORS_ALLOWED_ORIGINS",
 )
 
 
@@ -54,7 +64,10 @@ def test_lifespan_loads_real_dotenv_read_keys_without_mqtt(
         f"THINGSPEAK_READ_KEY_{ACTUATOR_CHANNEL_ID}=file-actuator-key\n"
         "THINGSPEAK_MQTT_CLIENT_ID=\n"
         "THINGSPEAK_MQTT_USERNAME=\n"
-        "THINGSPEAK_MQTT_PASSWORD=\n",
+        "THINGSPEAK_MQTT_PASSWORD=\n"
+        "AUTH_SECRET=dotenv-secret\n"
+        "AUTH_VIEWER_PASSWORD=viewer-pass\n"
+        "AUTH_OPERATOR_PASSWORD=operator-pass\n",
         encoding="utf-8",
     )
     captured_requests: list[httpx.Request] = []
@@ -75,14 +88,23 @@ def test_lifespan_loads_real_dotenv_read_keys_without_mqtt(
         assert health.status_code == HTTPStatus.OK
         assert health.json() == {"status": "ok"}
 
-        channels = client.get("/api/v1/channels")
+        login = client.post(
+            "/api/v1/auth/login",
+            json={"username": "viewer", "password": "viewer-pass"},
+        )
+        assert login.status_code == HTTPStatus.OK
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        channels = client.get("/api/v1/channels", headers=headers)
         assert channels.status_code == HTTPStatus.OK
         assert [item["channel_id"] for item in channels.json()] == [
             SENSOR_CHANNEL_ID,
             ACTUATOR_CHANNEL_ID,
         ]
 
-        latest = client.get(f"/api/v1/channels/{SENSOR_CHANNEL_ID}/latest")
+        latest = client.get(
+            f"/api/v1/channels/{SENSOR_CHANNEL_ID}/latest", headers=headers
+        )
         assert latest.status_code == HTTPStatus.OK
         assert latest.json() == expected_sensor
         assert len(captured_requests) == 1
@@ -101,7 +123,10 @@ def test_lifespan_process_env_overrides_real_dotenv(
     expected_sensor: Reading,
 ) -> None:
     isolated_env.write_text(
-        f"THINGSPEAK_READ_KEY_{SENSOR_CHANNEL_ID}=file-sensor-key\n",
+        f"THINGSPEAK_READ_KEY_{SENSOR_CHANNEL_ID}=file-sensor-key\n"
+        "AUTH_SECRET=dotenv-secret\n"
+        "AUTH_VIEWER_PASSWORD=viewer-pass\n"
+        "AUTH_OPERATOR_PASSWORD=operator-pass\n",
         encoding="utf-8",
     )
     monkeypatch.setenv(f"THINGSPEAK_READ_KEY_{SENSOR_CHANNEL_ID}", "process-sensor-key")
@@ -113,7 +138,16 @@ def test_lifespan_process_env_overrides_real_dotenv(
 
     app = create_app(settings=None, transport=httpx.MockTransport(handler))
     with TestClient(app) as client:
-        response = client.get(f"/api/v1/channels/{SENSOR_CHANNEL_ID}/latest")
+        login = client.post(
+            "/api/v1/auth/login",
+            json={"username": "viewer", "password": "viewer-pass"},
+        )
+        assert login.status_code == HTTPStatus.OK
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        response = client.get(
+            f"/api/v1/channels/{SENSOR_CHANNEL_ID}/latest", headers=headers
+        )
         assert response.status_code == HTTPStatus.OK
         assert response.json() == expected_sensor
         assert len(captured_requests) == 1
@@ -216,6 +250,8 @@ def test_lifespan_starts_cleanly_without_dotenv_or_env_vars(
         response = client.get("/health")
         assert response.status_code == HTTPStatus.OK
         assert response.json() == {"status": "ok"}
+
+        assert client.get("/api/v1/channels").status_code == HTTPStatus.UNAUTHORIZED
 
     assert app.state.http.is_closed
     assert app.state.live.stopping

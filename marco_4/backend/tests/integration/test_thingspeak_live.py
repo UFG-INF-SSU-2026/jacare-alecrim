@@ -22,6 +22,7 @@ from constants import (
 from main import create_app
 from models.contracts import Reading
 from models.live import Live
+from utils.auth import create_access_token
 from utils.reading_normalizer import ReadingNormalizer
 
 pytestmark: list[pytest.MarkDecorator] = [pytest.mark.integration, pytest.mark.live]
@@ -151,11 +152,24 @@ def _find_matching_reading(
     return None
 
 
+def _live_auth_settings() -> tuple[Settings, dict[str, str], str]:
+    settings = Settings.load()
+    if not settings.auth_secret:
+        settings.auth_secret = "live-test-ephemeral-secret"
+        settings.viewer_password = "live-viewer-password"
+        settings.operator_password = "live-operator-password"
+    token = create_access_token(settings.viewer_username, "viewer", settings)
+    return settings, {"Authorization": f"Bearer {token}"}, token
+
+
 def test_live_health_catalog_and_unknown_channel() -> None:
+    settings, headers, _ = _live_auth_settings()
     with (
-        run_server(create_app()) as server,
+        run_server(create_app(settings=settings)) as server,
         httpx.Client(
-            base_url=server.base_url, timeout=LIVE_HTTP_TIMEOUT_SECONDS
+            base_url=server.base_url,
+            headers=headers,
+            timeout=LIVE_HTTP_TIMEOUT_SECONDS,
         ) as client,
     ):
         health_response = client.get("/health")
@@ -184,14 +198,21 @@ def test_live_health_catalog_and_unknown_channel() -> None:
 
 def test_live_rest_matches_thingspeak_feeds() -> None:
     settings = _require_rest_settings()
+    if not settings.auth_secret:
+        settings.auth_secret = "live-test-ephemeral-secret"
+        settings.viewer_password = "live-viewer-password"
+        settings.operator_password = "live-operator-password"
+    token = create_access_token(settings.viewer_username, "viewer", settings)
+    headers = {"Authorization": f"Bearer {token}"}
 
     with (
-        run_server(create_app()) as server,
+        run_server(create_app(settings=settings)) as server,
         httpx.Client(timeout=LIVE_HTTP_TIMEOUT_SECONDS) as client,
     ):
         for channel_id in LIVE_CHANNELS:
             api_readings_response = client.get(
                 f"{server.base_url}/api/v1/channels/{channel_id}/readings",
+                headers=headers,
                 params={"limit": HISTORY_SAMPLE_LIMIT},
             )
             assert api_readings_response.status_code == HTTPStatus.OK
@@ -238,7 +259,8 @@ def test_live_rest_matches_thingspeak_feeds() -> None:
                     assert api_by_id[entry_id] == expected_by_id[entry_id]
 
             latest_response = client.get(
-                f"{server.base_url}/api/v1/channels/{channel_id}/latest"
+                f"{server.base_url}/api/v1/channels/{channel_id}/latest",
+                headers=headers,
             )
             if not expected_readings and not api_readings:
                 assert latest_response.status_code == HTTPStatus.NOT_FOUND
@@ -258,12 +280,20 @@ def test_live_rest_matches_thingspeak_feeds() -> None:
 
 
 def test_live_readings_field_and_time_window_filter() -> None:
-    _require_rest_settings()
+    settings = _require_rest_settings()
+    if not settings.auth_secret:
+        settings.auth_secret = "live-test-ephemeral-secret"
+        settings.viewer_password = "live-viewer-password"
+        settings.operator_password = "live-operator-password"
+    token = create_access_token(settings.viewer_username, "viewer", settings)
+    headers = {"Authorization": f"Bearer {token}"}
 
     with (
-        run_server(create_app()) as server,
+        run_server(create_app(settings=settings)) as server,
         httpx.Client(
-            base_url=server.base_url, timeout=LIVE_HTTP_TIMEOUT_SECONDS
+            base_url=server.base_url,
+            headers=headers,
+            timeout=LIVE_HTTP_TIMEOUT_SECONDS,
         ) as client,
     ):
         for channel_id in LIVE_CHANNELS:
@@ -317,18 +347,26 @@ def test_live_readings_field_and_time_window_filter() -> None:
 
 
 def test_live_mqtt_connection_and_websocket_stream() -> None:
-    _require_mqtt_settings()
+    settings = _require_mqtt_settings()
+    if not settings.auth_secret:
+        settings.auth_secret = "live-test-ephemeral-secret"
+        settings.viewer_password = "live-viewer-password"
+        settings.operator_password = "live-operator-password"
+    token = create_access_token(settings.viewer_username, "viewer", settings)
+    headers = {"Authorization": f"Bearer {token}"}
     ws_wait_seconds = float(
         os.getenv("LIVE_WS_WAIT_SECONDS", LIVE_WS_DEFAULT_WAIT_SECONDS)
     )
 
-    with run_server(create_app()) as server:
+    with run_server(create_app(settings=settings)) as server:
         live = server.app.state.live
         assert isinstance(live, Live)
         _wait_for_mqtt_connected(live, LIVE_MQTT_CONNECT_TIMEOUT_SECONDS)
 
         async def _verify_websocket_stream() -> None:
-            async with websockets.connect(server.ws_url) as websocket:
+            async with websockets.connect(
+                f"{server.ws_url}?token={token}"
+            ) as websocket:
                 await _wait_for_socket_count(
                     live, 1, LIVE_SOCKET_REGISTER_TIMEOUT_SECONDS
                 )
@@ -343,7 +381,9 @@ def test_live_mqtt_connection_and_websocket_stream() -> None:
                 channel_id = _assert_valid_reading(event)
 
                 async with httpx.AsyncClient(
-                    base_url=server.base_url, timeout=LIVE_HTTP_TIMEOUT_SECONDS
+                    base_url=server.base_url,
+                    headers=headers,
+                    timeout=LIVE_HTTP_TIMEOUT_SECONDS,
                 ) as http_client:
                     matched: dict[str, object] | None = None
                     for attempt in range(2):

@@ -1,23 +1,28 @@
-"""Real-server HTTP and WebSocket integration tests."""
+"""Real-server HTTP/HTTPS and WS/WSS integration tests."""
 
 import asyncio
 import json
+import ssl
+import subprocess
 import threading
 import time
 from http import HTTPStatus
+from pathlib import Path
 
 import httpx
 import paho.mqtt.client as mqtt
 import pytest
 import websockets
+from conftest import TEST_TALKBACK_ID, make_test_settings
 from server_runner import run_server
 from websockets.asyncio.client import ClientConnection
+from websockets.exceptions import InvalidStatus
 
-from config import Settings
 from constants import ACTUATOR_CHANNEL_ID, SENSOR_CHANNEL_ID
 from main import create_app
 from models.contracts import Reading
 from models.live import Live
+from utils.auth import create_access_token
 
 pytestmark: pytest.MarkDecorator = pytest.mark.integration
 
@@ -72,6 +77,35 @@ async def receive_json(
     return json.loads(await receive_text(ws, timeout=timeout))
 
 
+def _generate_self_signed_cert(cert_dir: Path) -> tuple[Path, Path]:
+    cert_file = cert_dir / "cert.pem"
+    key_file = cert_dir / "key.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-sha256",
+            "-days",
+            "1",
+            "-keyout",
+            str(key_file),
+            "-out",
+            str(cert_file),
+            "-subj",
+            "/CN=127.0.0.1",
+            "-addext",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return cert_file, key_file
+
+
 def test_multiple_ws_clients_and_concurrent_rest_requests() -> None:
     sensor_payload: dict[str, object] = {
         "field1": "26.75",
@@ -110,9 +144,12 @@ def test_multiple_ws_clients_and_concurrent_rest_requests() -> None:
             f"Unexpected HTTP request: {request.method} {request.url.path}"
         )
 
-    app = create_app(Settings(), transport=httpx.MockTransport(handler))
+    settings = make_test_settings()
+    token = create_access_token("viewer", "viewer", settings)
+    app = create_app(settings, transport=httpx.MockTransport(handler))
     with run_server(app) as server:
         live: Live = server.app.state.live
+        ws_url = f"{server.ws_url}?token={token}"
 
         async def run() -> None:
             async def recv_pair(ws: ClientConnection) -> list[object]:
@@ -131,9 +168,12 @@ def test_multiple_ws_clients_and_concurrent_rest_requests() -> None:
                 )
 
             async with (
-                websockets.connect(server.ws_url) as ws_one,
-                websockets.connect(server.ws_url) as ws_two,
-                httpx.AsyncClient(base_url=server.base_url) as http_client,
+                websockets.connect(ws_url) as ws_one,
+                websockets.connect(ws_url) as ws_two,
+                httpx.AsyncClient(
+                    base_url=server.base_url,
+                    headers={"Authorization": f"Bearer {token}"},
+                ) as http_client,
             ):
                 await wait_for_socket_count(live, 2)
                 (
@@ -198,12 +238,15 @@ def test_invalid_mqtt_messages_interleaved_between_valid_events() -> None:
         "created_at": "2026-04-01T13:00:05Z",
     }
 
-    app = create_app(Settings())
+    settings = make_test_settings()
+    token = create_access_token("viewer", "viewer", settings)
+    app = create_app(settings)
     with run_server(app) as server:
         live: Live = server.app.state.live
+        ws_url = f"{server.ws_url}?token={token}"
 
         async def run() -> None:
-            async with websockets.connect(server.ws_url) as ws:
+            async with websockets.connect(ws_url) as ws:
                 await wait_for_socket_count(live, 1)
 
                 publish_mqtt_from_thread(
@@ -265,13 +308,16 @@ def test_unsolicited_client_text_and_abrupt_disconnect_cleanup() -> None:
         "created_at": "2026-04-01T14:00:05Z",
     }
 
-    app = create_app(Settings())
+    settings = make_test_settings()
+    token = create_access_token("viewer", "viewer", settings)
+    app = create_app(settings)
     with run_server(app) as server:
         live: Live = server.app.state.live
+        ws_url = f"{server.ws_url}?token={token}"
 
         async def run() -> None:
-            ws_keeper = await websockets.connect(server.ws_url)
-            ws_dropping = await websockets.connect(server.ws_url)
+            ws_keeper = await websockets.connect(ws_url)
+            ws_dropping = await websockets.connect(ws_url)
             try:
                 await wait_for_socket_count(live, 2)
                 await ws_keeper.send("ping")
@@ -341,14 +387,20 @@ def test_rest_and_websocket_contract_parity() -> None:
             f"Unexpected HTTP request: {request.method} {request.url.path}"
         )
 
-    app = create_app(Settings(), transport=httpx.MockTransport(handler))
+    settings = make_test_settings()
+    token = create_access_token("viewer", "viewer", settings)
+    app = create_app(settings, transport=httpx.MockTransport(handler))
     with run_server(app) as server:
         live: Live = server.app.state.live
+        ws_url = f"{server.ws_url}?token={token}"
 
         async def run() -> None:
             async with (
-                websockets.connect(server.ws_url) as ws,
-                httpx.AsyncClient(base_url=server.base_url) as http_client,
+                websockets.connect(ws_url) as ws,
+                httpx.AsyncClient(
+                    base_url=server.base_url,
+                    headers={"Authorization": f"Bearer {token}"},
+                ) as http_client,
             ):
                 await wait_for_socket_count(live, 1)
                 publish_mqtt_from_thread(
@@ -375,5 +427,148 @@ def test_rest_and_websocket_contract_parity() -> None:
             assert ws_raw.encode("utf-8") == latest_resp.content
             assert readings_resp.content == b"[" + ws_raw.encode("utf-8") + b"]"
             await wait_for_socket_count(live, 0)
+
+        asyncio.run(run())
+
+
+def test_https_and_wss_tls_auth_rbac_and_command_confirmation(
+    tmp_path: Path,
+) -> None:
+    cert_file, key_file = _generate_self_signed_cert(tmp_path)
+    latest_actuator: dict[str, object] = {
+        "field1": "0",
+        "field2": "0",
+        "field3": "0",
+        "field4": "28.00",
+        "entry_id": 700,
+        "created_at": "2026-12-09T00:00:00Z",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == f"/talkbacks/{TEST_TALKBACK_ID}/commands.json":
+            return httpx.Response(
+                HTTPStatus.OK,
+                json={"id": 888, "created_at": "2026-12-09T00:00:01Z"},
+            )
+        if request.url.path == f"/channels/{ACTUATOR_CHANNEL_ID}/feeds/last.json":
+            return httpx.Response(HTTPStatus.OK, json=latest_actuator)
+        raise AssertionError(
+            f"Unexpected HTTP request: {request.method} {request.url.path}"
+        )
+
+    settings = make_test_settings()
+    app = create_app(settings, transport=httpx.MockTransport(handler))
+    client_ssl = ssl.create_default_context(cafile=str(cert_file))
+
+    with run_server(app, ssl_certfile=cert_file, ssl_keyfile=key_file) as server:
+        assert server.base_url.startswith("https://")
+        assert server.ws_url.startswith("wss://")
+        live: Live = server.app.state.live
+
+        async def run() -> None:
+            async with httpx.AsyncClient(
+                base_url=server.base_url, verify=client_ssl
+            ) as http_client:
+                # 1. Invalid user rejected (401)
+                bad_login = await http_client.post(
+                    "/api/v1/auth/login",
+                    json={"username": "hacker", "password": "wrong"},
+                )
+                assert bad_login.status_code == HTTPStatus.UNAUTHORIZED
+
+                # 2. Protected route without token rejected (401)
+                assert (
+                    await http_client.get("/api/v1/channels")
+                ).status_code == HTTPStatus.UNAUTHORIZED
+
+                # 3. Unauthenticated WSS rejected before accept
+                with pytest.raises(InvalidStatus):
+                    async with websockets.connect(server.ws_url, ssl=client_ssl):
+                        pass
+
+                # 4. Login as viewer -> read allowed, write forbidden (403)
+                viewer_login = await http_client.post(
+                    "/api/v1/auth/login",
+                    json={"username": "viewer", "password": "viewer-test-pass"},
+                )
+                assert viewer_login.status_code == HTTPStatus.OK
+                viewer_token = viewer_login.json()["access_token"]
+                viewer_headers = {"Authorization": f"Bearer {viewer_token}"}
+
+                assert (
+                    await http_client.get("/api/v1/channels", headers=viewer_headers)
+                ).status_code == HTTPStatus.OK
+                assert (
+                    await http_client.post(
+                        "/api/v1/actuators/ac-threshold",
+                        headers=viewer_headers,
+                        json={"threshold_c": 24.5},
+                    )
+                ).status_code == HTTPStatus.FORBIDDEN
+
+                # 5. Login as operator -> sends config (202 sent) -> ESP32 ACK via MQTT -> WSS & GET applied
+                op_login = await http_client.post(
+                    "/api/v1/auth/login",
+                    json={"username": "operator", "password": "operator-test-pass"},
+                )
+                assert op_login.status_code == HTTPStatus.OK
+                op_headers = {
+                    "Authorization": f"Bearer {op_login.json()['access_token']}"
+                }
+
+                async with websockets.connect(
+                    f"{server.ws_url}?token={viewer_token}", ssl=client_ssl
+                ) as ws:
+                    await wait_for_socket_count(live, 1)
+
+                    sent_resp = await http_client.post(
+                        "/api/v1/actuators/ac-threshold",
+                        headers=op_headers,
+                        json={"threshold_c": 24.5},
+                    )
+                    assert sent_resp.status_code == HTTPStatus.ACCEPTED
+                    assert sent_resp.json()["status"] == "sent"
+                    assert sent_resp.json()["command_id"] == 888
+
+                    ack_payload = {
+                        "field1": "1",
+                        "field2": "0",
+                        "field3": "0",
+                        "field4": "24.50",
+                        "field5": "888",
+                        "field6": "1",
+                        "entry_id": 701,
+                        "created_at": "2026-12-09T00:00:12Z",
+                    }
+                    latest_actuator.update(ack_payload)
+                    publish_mqtt_from_thread(
+                        live,
+                        f"channels/{ACTUATOR_CHANNEL_ID}/subscribe",
+                        json.dumps(ack_payload).encode(),
+                    )
+                    ws_event = await receive_json(ws)
+                    assert ws_event == {
+                        "channel_id": ACTUATOR_CHANNEL_ID,
+                        "fields": {
+                            "field1": 1,
+                            "field2": 0,
+                            "field3": 0,
+                            "field4": 24.5,
+                            "field5": 888,
+                            "field6": 1,
+                        },
+                        "entry_id": 701,
+                        "created_at": "2026-12-09T00:00:12Z",
+                    }
+
+                    applied_resp = await http_client.get(
+                        "/api/v1/actuators/ac-threshold", headers=viewer_headers
+                    )
+                    assert applied_resp.status_code == HTTPStatus.OK
+                    assert applied_resp.json()["status"] == "applied"
+                    assert applied_resp.json()["applied_threshold_c"] == 24.5
+                    assert applied_resp.json()["device_entry_id"] == 701
+
+                await wait_for_socket_count(live, 0)
 
         asyncio.run(run())

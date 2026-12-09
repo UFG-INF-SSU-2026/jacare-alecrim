@@ -1,7 +1,6 @@
 import math
 
 from config import CHANNELS
-from constants import ACTUATOR_CHANNEL_ID, ACTUATOR_OFF, ACTUATOR_ON
 from models.contracts import FieldValue, Reading
 
 MIN_ENTRY_ID: int = 1
@@ -13,7 +12,7 @@ class ReadingNormalizer:
 
     def normalize(self, data: object) -> Reading:
         if not isinstance(data, dict):
-            raise ValueError("Leitura inválida")  # noqa: TRY004 - Preserve the validation exception contract.
+            raise ValueError("Leitura inválida")  # noqa: TRY004 - Preserva contrato ValueError.
         fields = self._normalize_fields(data)
         result: Reading = {"channel_id": self.channel_id, "fields": fields}
         self._add_metadata(result, data)
@@ -26,23 +25,38 @@ class ReadingNormalizer:
         for key in CHANNELS[self.channel_id]["fields"]:
             if key not in data:
                 continue
-            fields[key] = self._normalize_field_value(data[key])
+            fields[key] = self._normalize_field_value(key, data[key])
         return fields
 
-    def _normalize_field_value(self, value: object) -> FieldValue:
-        if value is not None:
-            if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-                raise ValueError("Campo inválido")
-            number = float(value)
-            if self.channel_id == ACTUATOR_CHANNEL_ID:
-                if number not in (ACTUATOR_OFF, ACTUATOR_ON):
-                    raise ValueError("Estado inválido")
-                value = int(number)
-            elif math.isfinite(number):
-                value = number
-            elif not isinstance(value, str):
-                raise ValueError("Número JSON não finito")
-            # O DHT pode publicar a string nan; preserve-a, sem inventar uma medição.
+    def _normalize_field_value(self, key: str, value: object) -> FieldValue:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            raise ValueError("Campo inválido")  # noqa: TRY004 - Preserva contrato ValueError.
+        number = float(value)
+        meta = CHANNELS[self.channel_id]["fields"][key]
+        states = meta.get("states")
+        if states is not None:
+            if (
+                not math.isfinite(number)
+                or not number.is_integer()
+                or int(number) not in states
+            ):
+                raise ValueError("Estado inválido")
+            return int(number)
+        if meta["type"] == "integer":
+            if (
+                not math.isfinite(number)
+                or not number.is_integer()
+                or int(number) < MIN_ENTRY_ID
+            ):
+                raise ValueError("Inteiro inválido")
+            return int(number)
+        if math.isfinite(number):
+            return number
+        if not isinstance(value, str):
+            raise ValueError("Número JSON não finito")  # noqa: TRY004 - Preserva contrato ValueError.
+        # O DHT pode publicar a string nan; preserve-a, sem inventar uma medição.
         return value
 
     @staticmethod

@@ -90,6 +90,7 @@ void mqttPublish(float t, float h, float ppm) {
 int estadoAC = 2;
 int estadoUMI = 2;
 int estadoVENT = 2;
+float limiteAC = 28.0;
 
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
   String message = "";
@@ -126,6 +127,12 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   if (strVENT != "null") {
     Serial.println("ventilacao: " + strVENT);
     estadoVENT = strVENT.toFloat();
+  }
+  if (!j["field4"].isNull()) {
+    float novoLimite = j["field4"].as<float>();
+    if (!isnan(novoLimite) && novoLimite >= 16.0f && novoLimite <= 32.0f) {
+      limiteAC = novoLimite;
+    }
   }
 }
 
@@ -257,7 +264,7 @@ void loop() {
 
  if(estadoAC == 2){
    Serial.println("ar-condicionado no estado inicial");
- } else if((t > 28.0 && estadoAC == 1) || (t <= 28.0 && estadoAC == 0)){
+ } else if((t > limiteAC && estadoAC == 1) || (t <= limiteAC && estadoAC == 0)){
    Serial.println("ar-condicionado se comportou como esperado");
  } else{
    Serial.print("ar-condicionado nao se comportou como esperado: t = ");

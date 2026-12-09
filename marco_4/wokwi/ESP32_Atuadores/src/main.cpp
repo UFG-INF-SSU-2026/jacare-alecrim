@@ -1,7 +1,10 @@
 #include <WiFi.h>
+#include <HTTPClient.h>
 #include <PubSubClient.h>
 #include <WiFiClientSecure.h>
-#include <ArduinoJson.h> 
+#include <ArduinoJson.h>
+#include <math.h>
+#include <string.h>
 
 const char * PROGMEM thingspeak_ca_cert = \
   "-----BEGIN CERTIFICATE-----\n" \
@@ -60,6 +63,15 @@ int ligarVent = 0;
 unsigned long ultimoEnvio = 0;
 const unsigned long INTERVALO_MIN_PUBLICACAO_MS = 15000;
 
+const float LIMITE_AC_PADRAO = 28.0f;
+const float LIMITE_AC_MIN = 16.0f;
+const float LIMITE_AC_MAX = 32.0f;
+const unsigned long INTERVALO_POLL_TALKBACK_MS = 5000;
+float limiteTempAC = LIMITE_AC_PADRAO;
+long ultimoCmdId = 0;
+int ultimoCmdStatus = 1;
+unsigned long ultimoPollTalkBack = 0;
+
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
   String message = "";
   for (int i = 0; i < length; i++) {
@@ -105,7 +117,13 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 void mqttPublish(int ligarAC, int ligarUmi, int ligarVent) {
   String topicString ="channels/" + String(AtuadoresChannelID) + "/publish";
 
-  String payload = "field1=" + String(ligarAC) + "&field2=" + String(ligarUmi) + "&field3=" + String(ligarVent);
+  String payload = "field1=" + String(ligarAC) +
+                   "&field2=" + String(ligarUmi) +
+                   "&field3=" + String(ligarVent) +
+                   "&field4=" + String(limiteTempAC, 2);
+  if (ultimoCmdId > 0) {
+    payload += "&field5=" + String(ultimoCmdId) + "&field6=" + String(ultimoCmdStatus);
+  }
 
   //Serial.println(payload);
 
@@ -114,6 +132,74 @@ void mqttPublish(int ligarAC, int ligarUmi, int ligarVent) {
   } else {
     Serial.println("erro no envio.");
   }
+}
+
+void pollTalkBack() {
+  if (strlen(TALKBACK_ID) == 0 || strlen(TALKBACK_API_KEY) == 0) {
+    return;
+  }
+
+  WiFiClientSecure tbClient;
+  tbClient.setCACert(thingspeak_ca_cert);
+
+  HTTPClient https;
+  String url = "https://api.thingspeak.com/talkbacks/" + String(TALKBACK_ID) + "/commands/execute.json";
+  if (!https.begin(tbClient, url)) {
+    Serial.println("TalkBack: falha ao iniciar HTTPS");
+    return;
+  }
+  https.setTimeout(5000);
+  https.addHeader("Content-Type", "application/x-www-form-urlencoded");
+  int httpCode = https.POST("api_key=" + String(TALKBACK_API_KEY));
+  if (httpCode != HTTP_CODE_OK) {
+    Serial.printf("TalkBack HTTP %d\r\n", httpCode);
+    https.end();
+    return;
+  }
+  String body = https.getString();
+  https.end();
+
+  JsonDocument tbDoc;
+  if (deserializeJson(tbDoc, body) != DeserializationError::Ok) {
+    return;
+  }
+  if (!tbDoc["id"].is<long>() || tbDoc["command_string"].isNull()) {
+    return;
+  }
+  long cmdId = tbDoc["id"].as<long>();
+  String cmdStr = tbDoc["command_string"].as<String>();
+  if (cmdId <= 0 || cmdStr.length() == 0) {
+    return;
+  }
+
+  JsonDocument cmdDoc;
+  if (deserializeJson(cmdDoc, cmdStr) != DeserializationError::Ok) {
+    ultimoCmdId = cmdId;
+    ultimoCmdStatus = 0;
+    pendentePublicar = true;
+    Serial.printf("TalkBack #%ld rejeitado: JSON invalido\r\n", cmdId);
+    return;
+  }
+
+  const char* cmdType = cmdDoc["type"] | "";
+  bool hasThreshold = cmdDoc["threshold_c"].is<float>() || cmdDoc["threshold_c"].is<int>();
+  float novoLimite = cmdDoc["threshold_c"] | NAN;
+  if (strcmp(cmdType, "SET_AC_THRESHOLD") == 0 && hasThreshold && !isnan(novoLimite) &&
+      novoLimite >= LIMITE_AC_MIN && novoLimite <= LIMITE_AC_MAX) {
+    limiteTempAC = novoLimite;
+    ultimoCmdId = cmdId;
+    ultimoCmdStatus = 1;
+    if (t != -100.0f && t >= -40.0f && t <= 80.0f) {
+      ligarAC = (t > limiteTempAC) ? 1 : 0;
+      digitalWrite(PIN_AC, ligarAC);
+    }
+    Serial.printf("TalkBack #%ld aplicado: limite AC = %.2f C\r\n", cmdId, limiteTempAC);
+  } else {
+    ultimoCmdId = cmdId;
+    ultimoCmdStatus = 0;
+    Serial.printf("TalkBack #%ld rejeitado pelo dispositivo (limite=%.2f)\r\n", cmdId, novoLimite);
+  }
+  pendentePublicar = true;
 }
 
 void mqttConnect() {
@@ -194,6 +280,12 @@ void loop() {
   // Call the loop to maintain connection to the server.
   mqttClient.loop();
 
+  if (WiFi.status() == WL_CONNECTED &&
+      (ultimoPollTalkBack == 0 || millis() - ultimoPollTalkBack >= INTERVALO_POLL_TALKBACK_MS)) {
+    ultimoPollTalkBack = millis();
+    pollTalkBack();
+  }
+
   if (novoDado) {
     novoDado = false;
 
@@ -204,7 +296,7 @@ void loop() {
       Serial.print("dado invalido de temperatura ");
       Serial.println(t);
     } else{
-      ligarAC = (t > 28.0) ? 1 : 0;
+      ligarAC = (t > limiteTempAC) ? 1 : 0;
     }
 
     ligarUmi = 0;

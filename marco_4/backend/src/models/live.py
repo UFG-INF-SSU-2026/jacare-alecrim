@@ -11,6 +11,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from config import CHANNELS, Settings
 from constants import MQTT_KEEPALIVE_SECONDS, MQTT_SUBSCRIPTION_QOS, MQTT_TLS_PORT
+from models.ac_config import AcThresholdTracker
 from models.contracts import Reading
 from utils.reading_normalizer import ReadingNormalizer
 
@@ -23,8 +24,13 @@ WEBSOCKET_CLOSE_TIMEOUT_SECONDS: int = 1
 
 
 class Live:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        ac_config: AcThresholdTracker | None = None,
+    ) -> None:
         self.settings: Settings = settings
+        self.ac_config: AcThresholdTracker | None = ac_config
         self.sockets: set[WebSocket] = set()
         self.tasks: set[asyncio.Task[None]] = set()
         self.loop: asyncio.AbstractEventLoop | None = None
@@ -98,6 +104,8 @@ class Live:
 
     def schedule(self, event: Reading) -> None:
         if not self.stopping:
+            if self.ac_config is not None:
+                self.ac_config.reconcile(event)
             task = asyncio.create_task(self.broadcast(event))
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)

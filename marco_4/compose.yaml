@@ -9,15 +9,41 @@ x-simulacao: &simulacao
       condition: service_healthy
 
 services:
+  cert-init:
+    image: python:3.12-slim-bookworm
+    restart: "no"
+    volumes:
+      - ./certs:/certs
+    command:
+      - sh
+      - -ec
+      - |
+        if [ ! -s /certs/cert.pem ] || [ ! -s /certs/key.pem ]; then
+          openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 365 \
+            -keyout /certs/key.pem -out /certs/cert.pem \
+            -subj "/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,DNS:backend,IP:127.0.0.1"
+        fi
+        chmod 644 /certs/cert.pem /certs/key.pem
+
   backend:
     build: ./backend
+    depends_on:
+      cert-init:
+        condition: service_completed_successfully
     env_file:
       - path: ./backend/.env
         required: false
+    environment:
+      PORT: "8443"
+      SSL_CERTFILE: /certs/cert.pem
+      SSL_KEYFILE: /certs/key.pem
+    volumes:
+      - ./certs:/certs:ro
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:8443:8443"
     healthcheck:
-      test: ["CMD", "/app/.venv/bin/python", "-c", "from urllib.request import urlopen; urlopen('http://backend:8000/health', timeout=3).close()"]
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import ssl; from urllib.request import urlopen; urlopen('https://backend:8443/health', context=ssl._create_unverified_context(), timeout=3).close()"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -49,3 +75,5 @@ services:
       MQTT_CLIENT_ID: ${ATUADORES_MQTT_CLIENT_ID:-}
       MQTT_USERNAME: ${ATUADORES_MQTT_USERNAME:-}
       MQTT_PASSWORD: ${ATUADORES_MQTT_PASSWORD:-}
+      TALKBACK_ID: ${ATUADORES_TALKBACK_ID:-}
+      TALKBACK_API_KEY: ${ATUADORES_TALKBACK_API_KEY:-}

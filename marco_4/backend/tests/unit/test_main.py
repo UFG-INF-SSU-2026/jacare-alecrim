@@ -11,11 +11,19 @@ def test_swagger_and_openapi_do_not_access_network(client_for: ClientFactory) ->
         assert "/openapi.json" in docs.text
         response = client.get("/openapi.json")
         assert response.status_code == HTTPStatus.OK
-        paths = response.json()["paths"]
+        spec = response.json()
+        paths = spec["paths"]
         for path in (
             "/health",
             "/api/v1/channels",
             "/api/v1/channels/{channel_id}/readings",
             "/api/v1/channels/{channel_id}/latest",
+            "/api/v1/actuators/ac-threshold",
         ):
             assert "get" in paths[path]
+        assert "post" in paths["/api/v1/auth/login"]
+        assert "post" in paths["/api/v1/actuators/ac-threshold"]
+        schemas = spec["components"]["schemas"]
+        assert {"Channel", "Reading", "TokenResponse", "AcThresholdStatus"}.issubset(
+            schemas
+        )
