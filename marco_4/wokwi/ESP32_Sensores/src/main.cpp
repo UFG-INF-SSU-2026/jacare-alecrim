@@ -250,8 +250,6 @@ void loop() {
     winT.push(t);
     winH.push(h);
     winPPM.push(ppm);
-    // Publica a média da janela; t/h/ppm continuam sendo as leituras cruas
-    // usadas abaixo na verificação do comportamento dos atuadores.
     float avgT = winT.average();
     float avgH = winH.average();
     float avgPPM = winPPM.average();
@@ -262,32 +260,38 @@ void loop() {
 
   esperarComMqtt(8000);
 
- if(estadoAC == 2){
-   Serial.println("ar-condicionado no estado inicial");
- } else if((t > limiteAC && estadoAC == 1) || (t <= limiteAC && estadoAC == 0)){
-   Serial.println("ar-condicionado se comportou como esperado");
- } else{
-   Serial.print("ar-condicionado nao se comportou como esperado: t = ");
-   Serial.println(String(t) + " estadoAC = " + String(estadoAC));
- }
+  if (winT.count > 0) {
+    float avgT = winT.average();
+    float avgH = winH.average();
+    float avgPPM = winPPM.average();
 
- if(estadoUMI == 2){
-   Serial.println("umidificador no estado inicial");
- } else if((h < 40.0 && estadoUMI == 1) || (h >= 40.0 && estadoUMI == 0)){
-   Serial.println("umidificador se comportou como esperado");
- } else{
-   Serial.print("umidificador nao se comportou como esperado: h = ");
-   Serial.println(String(h) + " estadoUMI = " + String(estadoUMI));
- }
-  
- if(estadoVENT == 2){
-   Serial.println("ventilacao no estado inicial");
- } else if((ppm > 2000.0 && estadoVENT == 1) || (ppm <= 2000.0 && estadoVENT == 0)){
-   Serial.println("ventilacao se comportou como esperado");
- } else{
-   Serial.print("ventilacao nao se comportou como esperado: ppm = ");
-   Serial.println(String(ppm) + " estadoVENT = " + String(estadoVENT));
- }
+    if (estadoAC == 2) {
+      Serial.println("ar-condicionado no estado inicial");
+    } else if ((avgT > limiteAC && estadoAC == 1) || (avgT <= limiteAC && estadoAC == 0)) {
+      Serial.println("ar-condicionado se comportou como esperado");
+    } else {
+      Serial.print("ar-condicionado nao se comportou como esperado: avgT = ");
+      Serial.println(String(avgT) + " estadoAC = " + String(estadoAC));
+    }
+
+    if (estadoUMI == 2) {
+      Serial.println("umidificador no estado inicial");
+    } else if ((avgH < 40.0 && estadoUMI == 1) || (avgH >= 40.0 && estadoUMI == 0)) {
+      Serial.println("umidificador se comportou como esperado");
+    } else {
+      Serial.print("umidificador nao se comportou como esperado: avgH = ");
+      Serial.println(String(avgH) + " estadoUMI = " + String(estadoUMI));
+    }
+
+    if (estadoVENT == 2) {
+      Serial.println("ventilacao no estado inicial");
+    } else if ((avgPPM > 2000.0 && estadoVENT == 1) || (avgPPM <= 2000.0 && estadoVENT == 0)) {
+      Serial.println("ventilacao se comportou como esperado");
+    } else {
+      Serial.print("ventilacao nao se comportou como esperado: avgPPM = ");
+      Serial.println(String(avgPPM) + " estadoVENT = " + String(estadoVENT));
+    }
+  }
 
   Serial.println("aguardando proximo ciclo (16s total)");
   esperarComMqtt(8000);
