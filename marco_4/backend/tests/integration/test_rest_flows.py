@@ -6,6 +6,7 @@ from http import HTTPStatus
 
 import httpx
 import pytest
+from conftest import make_auth_headers, make_test_settings
 from fastapi.testclient import TestClient
 
 from config import Settings
@@ -44,6 +45,9 @@ ACTUATOR_CHANNEL_METADATA: dict[str, object] = {
     "field1": "Estado Ar-condicionado",
     "field2": "Estado Umidificador",
     "field3": "Estado Ventilação",
+    "field4": "Limite de temperatura AC",
+    "field5": "ID do comando TalkBack",
+    "field6": "Status da configuração",
     "created_at": "2026-10-16T22:43:59Z",
     "updated_at": "2026-10-16T22:58:08Z",
     "last_entry_id": 493,
@@ -53,11 +57,14 @@ ACTUATOR_CHANNEL_METADATA: dict[str, object] = {
 def _make_client(
     handler: RequestHandler, settings: Settings | None = None
 ) -> TestClient:
+    resolved = settings if settings is not None else make_test_settings()
     app = create_app(
-        settings if settings is not None else Settings(),
+        resolved,
         httpx.MockTransport(handler),
     )
-    return TestClient(app)
+    client = TestClient(app)
+    client.headers.update(make_auth_headers("viewer", resolved))
+    return client
 
 
 def test_sensor_feed_normalizes_real_payload_and_drops_extra_fields() -> None:
@@ -112,7 +119,7 @@ def test_sensor_feed_normalizes_real_payload_and_drops_extra_fields() -> None:
         captured.append(request)
         return httpx.Response(HTTPStatus.OK, json=payload)
 
-    settings = Settings(read_keys={SENSOR_CHANNEL_ID: SENSOR_READ_KEY})
+    settings = make_test_settings(read_keys={SENSOR_CHANNEL_ID: SENSOR_READ_KEY})
     with _make_client(handler, settings) as client:
         response = client.get(
             f"/api/v1/channels/{SENSOR_CHANNEL_ID}/readings", params={"limit": 4}
@@ -170,6 +177,9 @@ def test_actuator_readings_and_latest_normalize_integer_states() -> None:
         "field1": "1",
         "field2": "1",
         "field3": "0",
+        "field4": "25.50",
+        "field5": "18",
+        "field6": "1",
     }
     history_payload: dict[str, object] = {
         "channel": ACTUATOR_CHANNEL_METADATA,
@@ -193,7 +203,7 @@ def test_actuator_readings_and_latest_normalize_integer_states() -> None:
             return httpx.Response(HTTPStatus.OK, json=latest_entry)
         return httpx.Response(HTTPStatus.NOT_FOUND)
 
-    settings = Settings(read_keys={ACTUATOR_CHANNEL_ID: ACTUATOR_READ_KEY})
+    settings = make_test_settings(read_keys={ACTUATOR_CHANNEL_ID: ACTUATOR_READ_KEY})
     with _make_client(handler, settings) as client:
         readings_response = client.get(
             f"/api/v1/channels/{ACTUATOR_CHANNEL_ID}/readings", params={"limit": 2}
@@ -217,7 +227,14 @@ def test_actuator_readings_and_latest_normalize_integer_states() -> None:
         },
         {
             "channel_id": ACTUATOR_CHANNEL_ID,
-            "fields": {"field1": 1, "field2": 1, "field3": 0},
+            "fields": {
+                "field1": 1,
+                "field2": 1,
+                "field3": 0,
+                "field4": 25.5,
+                "field5": 18,
+                "field6": 1,
+            },
             "entry_id": 493,
             "created_at": "2026-11-18T02:55:12Z",
         },
@@ -226,8 +243,6 @@ def test_actuator_readings_and_latest_normalize_integer_states() -> None:
     latest_body = latest_response.json()
     assert readings_body == expected_history
     assert latest_body == expected_history[-1]
-    for item in [*readings_body, latest_body]:
-        assert all(type(value) is int for value in item["fields"].values())
 
 
 def test_field_projection_keeps_requested_field_or_empty_when_missing() -> None:
@@ -378,7 +393,7 @@ def test_private_channel_http_400_maps_to_bad_gateway_without_leaking_key(
         captured.append(request)
         return httpx.Response(HTTPStatus.BAD_REQUEST, text="-1")
 
-    settings = Settings(read_keys=read_keys)
+    settings = make_test_settings(read_keys=read_keys)
     with _make_client(handler, settings) as client:
         response = client.get(f"/api/v1/channels/{SENSOR_CHANNEL_ID}/{endpoint}")
 
@@ -438,12 +453,13 @@ def test_concurrent_requests_preserve_channel_isolation_and_api_keys() -> None:
         await asyncio.sleep(delays[path])
         return httpx.Response(HTTPStatus.OK, json=payloads[path])
 
-    settings = Settings(
+    settings = make_test_settings(
         read_keys={
             SENSOR_CHANNEL_ID: SENSOR_READ_KEY,
             ACTUATOR_CHANNEL_ID: ACTUATOR_READ_KEY,
         }
     )
+    headers = make_auth_headers("viewer", settings)
     app = create_app(settings, httpx.MockTransport(handler))
 
     async def run_concurrent_requests() -> tuple[
@@ -454,6 +470,7 @@ def test_concurrent_requests_preserve_channel_isolation_and_api_keys() -> None:
             httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://test",
+                headers=headers,
             ) as client,
         ):
             responses = await asyncio.gather(

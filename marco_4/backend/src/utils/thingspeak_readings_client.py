@@ -70,7 +70,8 @@ class ThingSpeakReadingsClient:
         self, channel_id: int, path: str, query: QueryParams
     ) -> object:
         response = await self.client.get(
-            f"https://api.thingspeak.com/channels/{channel_id}/{path}", params=query
+            f"{self.settings.thingspeak_base_url}/channels/{channel_id}/{path}",
+            params=query,
         )
         response.raise_for_status()
         return response.json()
@@ -86,7 +87,7 @@ class ThingSpeakReadingsClient:
     ) -> list[Reading]:
         data = await self._fetch_data(channel_id, "feeds.json", query)
         if not isinstance(data, dict) or not isinstance(data.get("feeds"), list):
-            raise ValueError("Histórico inválido")  # noqa: TRY004 - Preserve the validation exception contract.
+            raise TypeError("Histórico inválido")
         if (
             not isinstance(data.get("channel"), dict)
             or data["channel"].get("id") != channel_id

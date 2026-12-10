@@ -33,7 +33,7 @@ As credenciais de WiFi (`Wokwi-GUEST`) são do simulador e não devem ser altera
 Temperatura, umidade e gás são publicados como a **média das últimas 5 leituras
 válidas** (`WINDOW_SIZE` em `ESP32_Sensores/src/main.cpp`), suavizando ruído.
 Leituras inválidas ou `NaN` são descartadas e não entram na janela; a
-verificação do comportamento dos atuadores usa a leitura crua mais recente.
+verificação do comportamento dos atuadores também usa a média da janela.
 
 ## Canais MQTT (ThingSpeak)
 

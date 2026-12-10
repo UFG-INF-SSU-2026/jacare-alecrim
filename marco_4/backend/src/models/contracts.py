@@ -1,8 +1,10 @@
-"""Shared types for channel metadata and normalized readings."""
+"""Shared types for channel metadata, readings, auth, and actuator config."""
 
 from typing import Literal, NotRequired, TypedDict
 
 type FieldValue = int | float | str | None
+type Role = Literal["viewer", "operator"]
+type AcConfigStatus = Literal["idle", "sent", "applied", "rejected"]
 
 
 class Reading(TypedDict):
@@ -26,3 +28,29 @@ class ChannelMetadata(TypedDict):
 
 class Channel(ChannelMetadata):
     channel_id: int
+
+
+class AuthenticatedUser(TypedDict):
+    username: str
+    role: Role
+    exp: int
+
+
+class TokenResponse(TypedDict):
+    access_token: str
+    token_type: Literal["bearer"]
+    expires_in: int
+    role: Role
+    username: str
+
+
+class AcThresholdStatus(TypedDict):
+    status: AcConfigStatus
+    command_id: int | None
+    requested_threshold_c: float | None
+    applied_threshold_c: float | None
+    device_min_c: float
+    device_max_c: float
+    sent_at: str | None
+    confirmed_at: str | None
+    device_entry_id: int | None

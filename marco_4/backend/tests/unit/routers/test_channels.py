@@ -2,10 +2,9 @@ from http import HTTPStatus
 
 import httpx
 import pytest
-from conftest import ClientFactory
+from conftest import ClientFactory, make_auth_headers, make_test_settings
 from fastapi.testclient import TestClient
 
-from config import Settings
 from constants import (
     ACTUATOR_CHANNEL_ID,
     DEFAULT_HISTORY_LIMIT,
@@ -16,6 +15,20 @@ from constants import (
     SENSOR_CHANNEL_ID,
 )
 from models.contracts import Reading
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/v1/channels",
+        f"/api/v1/channels/{SENSOR_CHANNEL_ID}/readings",
+        f"/api/v1/channels/{SENSOR_CHANNEL_ID}/latest",
+    ],
+)
+def test_channels_require_authentication(path: str, client_for: ClientFactory) -> None:
+    with client_for() as unauth_client:
+        response = unauth_client.get(path)
+        assert response.status_code == HTTPStatus.UNAUTHORIZED
 
 
 def test_catalog_does_not_access_network(client: TestClient) -> None:
@@ -32,10 +45,17 @@ def test_catalog_does_not_access_network(client: TestClient) -> None:
         "0": "desligado",
         "1": "ligado",
     }
+    assert channels[1]["fields"]["field4"]["unit"] == "°C"
+    assert channels[1]["fields"]["field6"]["states"] == {
+        "0": "rejeitado",
+        "1": "aplicado",
+    }
 
 
 def test_history_filters_and_private_key(
-    client_for: ClientFactory, sensor_payload: dict[str, object]
+    client_for: ClientFactory,
+    sensor_payload: dict[str, object],
+    viewer_headers: dict[str, str],
 ) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == f"/channels/{SENSOR_CHANNEL_ID}/feeds.json"
@@ -48,11 +68,11 @@ def test_history_filters_and_private_key(
             json={"channel": {"id": SENSOR_CHANNEL_ID}, "feeds": [sensor_payload]},
         )
 
-    with client_for(
-        handler, Settings(read_keys={SENSOR_CHANNEL_ID: "test-only-key"})
-    ) as client:
+    settings = make_test_settings(read_keys={SENSOR_CHANNEL_ID: "test-only-key"})
+    with client_for(handler, settings) as client:
         response = client.get(
             f"/api/v1/channels/{SENSOR_CHANNEL_ID}/readings",
+            headers=viewer_headers,
             params={
                 "limit": 2,
                 "field": 1,
@@ -75,22 +95,31 @@ def test_latest(
     client_for: ClientFactory,
     sensor_payload: dict[str, object],
     expected_sensor: Reading,
+    viewer_headers: dict[str, str],
 ) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path.endswith("/feeds/last.json")
         return httpx.Response(HTTPStatus.OK, json=sensor_payload)
 
     with client_for(handler) as client:
-        response = client.get(f"/api/v1/channels/{SENSOR_CHANNEL_ID}/latest")
+        response = client.get(
+            f"/api/v1/channels/{SENSOR_CHANNEL_ID}/latest",
+            headers=viewer_headers,
+        )
         assert response.status_code == HTTPStatus.OK
         assert response.json() == expected_sensor
 
 
 @pytest.mark.parametrize("body", ["null", "{}"], ids=["null", "empty-object"])
-def test_latest_without_readings(client_for: ClientFactory, body: str) -> None:
+def test_latest_without_readings(
+    client_for: ClientFactory, body: str, viewer_headers: dict[str, str]
+) -> None:
     with client_for(lambda r: httpx.Response(HTTPStatus.OK, text=body)) as client:
         assert (
-            client.get(f"/api/v1/channels/{SENSOR_CHANNEL_ID}/latest").status_code
+            client.get(
+                f"/api/v1/channels/{SENSOR_CHANNEL_ID}/latest",
+                headers=viewer_headers,
+            ).status_code
             == HTTPStatus.NOT_FOUND
         )
 
@@ -110,6 +139,10 @@ def test_latest_without_readings(client_for: ClientFactory, body: str) -> None:
         ),
         (
             f"/api/v1/channels/{SENSOR_CHANNEL_ID}/readings?field={MAX_FIELD_NUMBER + 1}",
+            HTTPStatus.UNPROCESSABLE_ENTITY,
+        ),
+        (
+            f"/api/v1/channels/{SENSOR_CHANNEL_ID}/readings?field=4",
             HTTPStatus.UNPROCESSABLE_ENTITY,
         ),
         (
@@ -140,10 +173,13 @@ def test_latest_without_readings(client_for: ClientFactory, body: str) -> None:
     ],
 )
 def test_invalid_input(
-    path: str, expected_status: HTTPStatus, client_for: ClientFactory
+    path: str,
+    expected_status: HTTPStatus,
+    client_for: ClientFactory,
+    viewer_headers: dict[str, str],
 ) -> None:
     with client_for() as client:
-        assert client.get(path).status_code == expected_status
+        assert client.get(path, headers=viewer_headers).status_code == expected_status
 
 
 @pytest.mark.parametrize(
@@ -159,12 +195,16 @@ def test_network_errors(
     expected_status: HTTPStatus,
     endpoint: str,
     client_for: ClientFactory,
+    viewer_headers: dict[str, str],
 ) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise error("sensitive upstream URL must not escape", request=request)
 
     with client_for(handler) as client:
-        response = client.get(f"/api/v1/channels/{SENSOR_CHANNEL_ID}/{endpoint}")
+        response = client.get(
+            f"/api/v1/channels/{SENSOR_CHANNEL_ID}/{endpoint}",
+            headers=viewer_headers,
+        )
         assert response.status_code == expected_status
         assert "sensitive" not in response.text
 
@@ -187,19 +227,31 @@ def test_network_errors(
         ),
     ],
 )
-def test_bad_upstream(response: httpx.Response, client_for: ClientFactory) -> None:
+def test_bad_upstream(
+    response: httpx.Response,
+    client_for: ClientFactory,
+    viewer_headers: dict[str, str],
+) -> None:
     with client_for(lambda r: response) as client:
         assert (
-            client.get(f"/api/v1/channels/{SENSOR_CHANNEL_ID}/readings").status_code
+            client.get(
+                f"/api/v1/channels/{SENSOR_CHANNEL_ID}/readings",
+                headers=viewer_headers,
+            ).status_code
             == HTTPStatus.BAD_GATEWAY
         )
 
 
 @pytest.mark.parametrize("body", ["not json", "-1", '{"field1":true}'])
-def test_latest_rejects_invalid_upstream(client_for: ClientFactory, body: str) -> None:
+def test_latest_rejects_invalid_upstream(
+    client_for: ClientFactory, body: str, viewer_headers: dict[str, str]
+) -> None:
     with client_for(lambda r: httpx.Response(HTTPStatus.OK, text=body)) as client:
         assert (
-            client.get(f"/api/v1/channels/{SENSOR_CHANNEL_ID}/latest").status_code
+            client.get(
+                f"/api/v1/channels/{SENSOR_CHANNEL_ID}/latest",
+                headers=viewer_headers,
+            ).status_code
             == HTTPStatus.BAD_GATEWAY
         )
 
@@ -214,6 +266,7 @@ def test_history_limits_and_full_response(
     sensor_payload: dict[str, object],
     expected_sensor: Reading,
     limit: int | None,
+    viewer_headers: dict[str, str],
 ) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         expected_limit = DEFAULT_HISTORY_LIMIT if limit is None else limit
@@ -226,32 +279,54 @@ def test_history_limits_and_full_response(
     with client_for(handler) as client:
         response = client.get(
             f"/api/v1/channels/{SENSOR_CHANNEL_ID}/readings",
+            headers=viewer_headers,
             params={} if limit is None else {"limit": limit},
         )
         assert response.status_code == HTTPStatus.OK
         assert response.json() == [expected_sensor]
 
 
-def test_empty_history(client_for: ClientFactory) -> None:
+def test_empty_history(
+    client_for: ClientFactory, viewer_headers: dict[str, str]
+) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             HTTPStatus.OK, json={"channel": {"id": SENSOR_CHANNEL_ID}, "feeds": []}
         )
 
     with client_for(handler) as client:
-        response = client.get(f"/api/v1/channels/{SENSOR_CHANNEL_ID}/readings")
+        response = client.get(
+            f"/api/v1/channels/{SENSOR_CHANNEL_ID}/readings",
+            headers=viewer_headers,
+        )
         assert response.status_code == HTTPStatus.OK
         assert response.json() == []
 
 
 @pytest.mark.parametrize("endpoint", ["latest", "readings"])
 def test_actuator_contract_and_channel_specific_key(
-    client_for: ClientFactory, endpoint: str
+    client_for: ClientFactory,
+    endpoint: str,
+    viewer_headers: dict[str, str],
 ) -> None:
-    payload = {"field1": "0", "field2": "1", "field3": "0"}
+    payload = {
+        "field1": "0",
+        "field2": "1",
+        "field3": "0",
+        "field4": "24.50",
+        "field5": "12",
+        "field6": "1",
+    }
     expected = {
         "channel_id": ACTUATOR_CHANNEL_ID,
-        "fields": {"field1": 0, "field2": 1, "field3": 0},
+        "fields": {
+            "field1": 0,
+            "field2": 1,
+            "field3": 0,
+            "field4": 24.5,
+            "field5": 12,
+            "field6": 1,
+        },
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -263,11 +338,39 @@ def test_actuator_contract_and_channel_specific_key(
         )
         return httpx.Response(HTTPStatus.OK, json=body)
 
-    settings = Settings(
+    settings = make_test_settings(
         read_keys={SENSOR_CHANNEL_ID: "sensor-key", ACTUATOR_CHANNEL_ID: "actuator-key"}
     )
+    headers = make_auth_headers("viewer", settings)
+    assert headers == viewer_headers
     with client_for(handler, settings) as client:
-        response = client.get(f"/api/v1/channels/{ACTUATOR_CHANNEL_ID}/{endpoint}")
+        response = client.get(
+            f"/api/v1/channels/{ACTUATOR_CHANNEL_ID}/{endpoint}",
+            headers=headers,
+        )
         assert response.status_code == HTTPStatus.OK
         assert response.json() == (expected if endpoint == "latest" else [expected])
         assert "key" not in response.text
+
+
+def test_actuator_field_projection_allows_field4(
+    client_for: ClientFactory, viewer_headers: dict[str, str]
+) -> None:
+    payload = {"field1": "1", "field4": "24.50"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            HTTPStatus.OK,
+            json={"channel": {"id": ACTUATOR_CHANNEL_ID}, "feeds": [payload]},
+        )
+
+    with client_for(handler) as client:
+        response = client.get(
+            f"/api/v1/channels/{ACTUATOR_CHANNEL_ID}/readings",
+            headers=viewer_headers,
+            params={"field": 4},
+        )
+        assert response.status_code == HTTPStatus.OK
+        assert response.json() == [
+            {"channel_id": ACTUATOR_CHANNEL_ID, "fields": {"field4": 24.5}}
+        ]

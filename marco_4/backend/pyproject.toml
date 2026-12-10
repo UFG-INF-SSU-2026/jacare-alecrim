@@ -35,10 +35,5 @@ branch = true
 show_missing = true
 fail_under = 95
 
-[tool.pyright]
-extraPaths = ["src"]
-venvPath = "."
-venv = ".venv"
-
 [tool.ruff.lint]
 extend-select = ["ANN"]
