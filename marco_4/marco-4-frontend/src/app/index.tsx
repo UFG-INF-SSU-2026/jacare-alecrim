@@ -16,6 +16,7 @@ import {
   SpO2TrendChart,
 } from '@/components/charts';
 import {
+  AcThresholdControlCard,
   ActuatorStatusPanel,
   AuthSessionPanel,
   BackendStatusBanner,
@@ -90,7 +91,12 @@ export default function WardDashboardScreen() {
     setScenario,
     connectionState,
     wsConnectionState,
+    isAuthenticated,
     channels,
+    acThresholdStatus,
+    acThresholdQuery,
+    updateAcThresholdMutation,
+    latestActuatorReading,
     errorMessage,
     isRefetching,
     refreshAll,
@@ -336,6 +342,20 @@ export default function WardDashboardScreen() {
                 actuatorCreatedAt={snapshot.actuatorCreatedAt}
                 appCalculatedActions={snapshot.appCalculatedActions}
                 tickets={snapshot.tickets}
+                acThresholdControlSlot={
+                  <AcThresholdControlCard
+                    status={acThresholdStatus}
+                    latestActuatorReading={latestActuatorReading}
+                    isLoading={acThresholdQuery?.isLoading ?? false}
+                    isSubmitting={updateAcThresholdMutation?.isPending ?? false}
+                    submitError={updateAcThresholdMutation?.error ?? null}
+                    onSubmitThreshold={(thresholdC) =>
+                      updateAcThresholdMutation?.mutate(thresholdC)
+                    }
+                    onResetError={() => updateAcThresholdMutation?.reset()}
+                    isAuthenticated={isAuthenticated}
+                  />
+                }
               />
             </View>
           </View>

@@ -10,18 +10,22 @@ import {
 } from '@/api/auth';
 import {
   AC_THRESHOLD_QUERY_KEY,
+  AC_THRESHOLD_SENT_POLL_INTERVAL_MS,
   CHANNELS_QUERY_KEY,
   HEALTH_QUERY_KEY,
   latestReadingQueryKey,
   queryKeys,
   readingsQueryKey,
+  updateAcThreshold,
   useAcThresholdStatus,
   useChannels,
   useHealthStatus,
   useLatestChannelReading,
   useLatestReadings,
+  useUpdateAcThreshold,
   useWardTelemetry,
 } from '@/api/hooks';
+import { ApiError } from '@/api/client';
 import * as queriesFacade from '@/api/queries';
 import { ACTUATOR_CHANNEL_ID, SENSOR_CHANNEL_ID } from '@/api/types';
 
@@ -319,6 +323,8 @@ describe('API TanStack Query hooks & auth gating', () => {
     expect(queriesFacade.useLatestReadings).toBe(useLatestReadings);
     expect(queriesFacade.useLatestChannelReading).toBe(useLatestChannelReading);
     expect(queriesFacade.useAcThresholdStatus).toBe(useAcThresholdStatus);
+    expect(queriesFacade.useUpdateAcThreshold).toBe(useUpdateAcThreshold);
+    expect(queriesFacade.updateAcThreshold).toBe(updateAcThreshold);
     expect(queriesFacade.useWardTelemetry).toBe(useWardTelemetry);
   });
 
@@ -592,5 +598,193 @@ describe('API TanStack Query hooks & auth gating', () => {
 
     await unmount();
     queryClient.clear();
+  });
+
+  it('useUpdateAcThreshold handles 202 Accepted, updates cache immediately, polls only while status is sent, and stops once applied', async () => {
+    jest.useFakeTimers();
+    setAuthSession({
+      access_token: 'operator-jwt-ac',
+      token_type: 'bearer',
+      expires_in: 3600,
+      role: 'operator',
+      username: 'operator',
+    });
+
+    const idlePayload = {
+      status: 'idle' as const,
+      command_id: null,
+      requested_threshold_c: null,
+      applied_threshold_c: 28.0,
+      device_min_c: 16.0,
+      device_max_c: 32.0,
+      sent_at: null,
+      confirmed_at: null,
+      device_entry_id: null,
+    };
+    const sentPayload = {
+      status: 'sent' as const,
+      command_id: 401,
+      requested_threshold_c: 24.5,
+      applied_threshold_c: 28.0,
+      device_min_c: 16.0,
+      device_max_c: 32.0,
+      sent_at: '2026-12-10T15:00:00Z',
+      confirmed_at: null,
+      device_entry_id: null,
+    };
+    const appliedPayload = {
+      status: 'applied' as const,
+      command_id: 401,
+      requested_threshold_c: 24.5,
+      applied_threshold_c: 24.5,
+      device_min_c: 16.0,
+      device_max_c: 32.0,
+      sent_at: '2026-12-10T15:00:00Z',
+      confirmed_at: '2026-12-10T15:00:06Z',
+      device_entry_id: 88,
+    };
+
+    let getCallCount = 0;
+    const fetchMock = jest.fn().mockImplementation(async (input: Request) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const method = input instanceof Request ? input.method : 'GET';
+      if (url.endsWith('/api/v1/actuators/ac-threshold') && method === 'POST') {
+        expect(input.headers.get('Authorization')).toBe(
+          'Bearer operator-jwt-ac'
+        );
+        const body = await input.json();
+        expect(body).toEqual({ threshold_c: 24.5 });
+        return createJsonResponse(sentPayload, 202);
+      }
+      if (url.endsWith('/api/v1/actuators/ac-threshold') && method === 'GET') {
+        getCallCount += 1;
+        if (getCallCount === 1) {
+          return createJsonResponse(idlePayload, 200);
+        }
+        if (getCallCount === 2) {
+          return createJsonResponse(sentPayload, 200);
+        }
+        return createJsonResponse(appliedPayload, 200);
+      }
+      return createJsonResponse({ detail: 'Not found' }, 404);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const queryClient = createTestQueryClient();
+    const { result, unmount } = await renderHook(
+      () => ({
+        statusQuery: useAcThresholdStatus(),
+        updateMutation: useUpdateAcThreshold(),
+      }),
+      { wrapper: createWrapper(queryClient) }
+    );
+
+    // 1. Initial GET returns idle -> no short polling while idle
+    await waitFor(() =>
+      expect(result.current.statusQuery.data?.status).toBe('idle')
+    );
+    expect(getCallCount).toBe(1);
+
+    await act(async () => {
+      jest.advanceTimersByTime(AC_THRESHOLD_SENT_POLL_INTERVAL_MS * 3);
+    });
+    expect(getCallCount).toBe(1);
+
+    // 2. Submit POST -> 202 Accepted updates AC_THRESHOLD_QUERY_KEY immediately to 'sent'
+    await act(async () => {
+      await result.current.updateMutation.mutateAsync(24.5);
+    });
+
+    await waitFor(() =>
+      expect(result.current.statusQuery.data).toEqual(sentPayload)
+    );
+    expect(queryClient.getQueryData(AC_THRESHOLD_QUERY_KEY)).toEqual(
+      sentPayload
+    );
+
+    // 3. Short polling fires while status === 'sent'
+    await act(async () => {
+      jest.advanceTimersByTime(AC_THRESHOLD_SENT_POLL_INTERVAL_MS);
+    });
+    await waitFor(() => expect(getCallCount).toBe(2));
+
+    // 4. Next poll returns 'applied' -> updates status and stops polling
+    await act(async () => {
+      jest.advanceTimersByTime(AC_THRESHOLD_SENT_POLL_INTERVAL_MS);
+    });
+    await waitFor(() =>
+      expect(result.current.statusQuery.data).toEqual(appliedPayload)
+    );
+    expect(getCallCount).toBe(3);
+
+    // Advance well past multiple intervals — polling MUST remain stopped once applied
+    await act(async () => {
+      jest.advanceTimersByTime(AC_THRESHOLD_SENT_POLL_INTERVAL_MS * 5);
+    });
+    expect(getCallCount).toBe(3);
+
+    await unmount();
+    queryClient.clear();
+    jest.useRealTimers();
+  });
+
+  it('updateAcThreshold surfaces structured ApiError for 403 Forbidden and 422 Validation errors', async () => {
+    setAuthSession({
+      access_token: 'viewer-jwt-rbac',
+      token_type: 'bearer',
+      expires_in: 3600,
+      role: 'viewer',
+      username: 'viewer',
+    });
+
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(
+        createJsonResponse(
+          { detail: 'Permissão insuficiente: requer papel operator' },
+          403
+        )
+      )
+      .mockResolvedValueOnce(
+        createJsonResponse(
+          {
+            detail: [
+              {
+                loc: ['body', 'threshold_c'],
+                msg: 'Input should be less than or equal to 80',
+                type: 'less_than_equal',
+              },
+            ],
+          },
+          422
+        )
+      );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    // 403 Forbidden (viewer RBAC denial)
+    let forbiddenErr: unknown;
+    try {
+      await updateAcThreshold(24.5);
+    } catch (err) {
+      forbiddenErr = err;
+    }
+    expect(forbiddenErr).toBeInstanceOf(ApiError);
+    expect((forbiddenErr as ApiError).status).toBe(403);
+    expect((forbiddenErr as ApiError).message).toBe(
+      'Permissão insuficiente: requer papel operator'
+    );
+
+    // 422 Unprocessable Entity (outside -40..80 protocol range)
+    let validationErr: unknown;
+    try {
+      await updateAcThreshold(95.0);
+    } catch (err) {
+      validationErr = err;
+    }
+    expect(validationErr).toBeInstanceOf(ApiError);
+    expect((validationErr as ApiError).status).toBe(422);
+    expect((validationErr as ApiError).message).toBe(
+      'Input should be less than or equal to 80'
+    );
   });
 });

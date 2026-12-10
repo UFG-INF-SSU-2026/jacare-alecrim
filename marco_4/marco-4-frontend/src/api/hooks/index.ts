@@ -7,9 +7,13 @@ export {
   readingsQueryKey,
 } from './queryKeys';
 export {
+  AC_THRESHOLD_SENT_POLL_INTERVAL_MS,
   fetchAcThresholdStatus,
+  updateAcThreshold,
   useAcThresholdStatus,
+  useUpdateAcThreshold,
   type UseAcThresholdStatusOptions,
+  type UseUpdateAcThresholdOptions,
 } from './useAcThreshold';
 export {
   fetchChannels,

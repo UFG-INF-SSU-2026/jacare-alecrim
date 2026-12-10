@@ -20,11 +20,13 @@ import {
   resetAuthSessionStore,
   setAuthSession,
 } from '@/api/auth';
+import { ApiError } from '@/api/client';
 import {
   type ClinicalScenario,
   type UseWardTelemetryResult,
   useWardTelemetry,
 } from '@/api/hooks';
+import type { AcThresholdStatus } from '@/api/types';
 import WardDashboardScreen from '@/app/index';
 import {
   buildCO2TrendSeries,
@@ -149,6 +151,26 @@ function buildMockTelemetry(
     ],
     health: { status: 'ok' },
     acThreshold: undefined,
+    acThresholdStatus: undefined,
+    acThresholdQuery: {
+      data: undefined,
+      isLoading: false,
+      isPending: false,
+      isFetching: false,
+      isRefetching: false,
+      isError: false,
+      error: null,
+      refetch: jest.fn(),
+    } as unknown as UseWardTelemetryResult['acThresholdQuery'],
+    updateAcThresholdMutation: {
+      mutate: jest.fn(),
+      mutateAsync: jest.fn(),
+      reset: jest.fn(),
+      isPending: false,
+      isError: false,
+      error: null,
+    } as unknown as UseWardTelemetryResult['updateAcThresholdMutation'],
+    latestActuatorReading: null,
     errorMessage: null,
     isLoading: false,
     isRefetching: false,
@@ -238,6 +260,8 @@ describe('WardDashboardScreen — WardThemeProvider & WardContextBanner integrat
       'Simulado'
     );
     expect(screen.getByTestId('actuator-status-panel')).toBeTruthy();
+    expect(screen.getByTestId('ac-threshold-control-slot')).toBeTruthy();
+    expect(screen.getByTestId('ac-threshold-control-card')).toBeTruthy();
     expect(
       screen.getByText(
         'Ações/Alertas calculados no App (não confirmados pelo ESP32)'
@@ -403,6 +427,62 @@ describe('WardDashboardScreen — WardThemeProvider & WardContextBanner integrat
     expect(screen.getByTestId('ws-connection-badge')).toHaveTextContent(
       'WSS inativo'
     );
+    expect(screen.getByTestId('ac-threshold-unauth-notice')).toBeTruthy();
+
+    await unmount();
+  });
+
+  it('wires AcThresholdControlCard inside ActuatorStatusPanel supporting viewer 403 RBAC demo and operator confirmation states', async () => {
+    const mutateMock = jest.fn();
+    const sentStatus: AcThresholdStatus = {
+      status: 'sent',
+      command_id: 501,
+      requested_threshold_c: 24.5,
+      applied_threshold_c: 28.0,
+      device_min_c: 16.0,
+      device_max_c: 32.0,
+      sent_at: '2026-11-27T00:59:50Z',
+      confirmed_at: null,
+      device_entry_id: null,
+    };
+
+    const base = buildMockTelemetry('baseline');
+    mockedUseWardTelemetry.mockReturnValue({
+      ...base,
+      acThreshold: sentStatus,
+      acThresholdStatus: sentStatus,
+      updateAcThresholdMutation: {
+        ...base.updateAcThresholdMutation,
+        mutate: mutateMock,
+        error: new ApiError(
+          'Permissão insuficiente: requer papel operator',
+          403
+        ),
+      } as unknown as UseWardTelemetryResult['updateAcThresholdMutation'],
+    });
+
+    const { unmount } = await renderDashboard({ initialLux: 280 });
+
+    expect(screen.getByTestId('ac-threshold-control-slot')).toBeTruthy();
+    expect(screen.getByTestId('ac-threshold-viewer-notice')).toBeTruthy();
+    expect(
+      screen.getByTestId('ac-threshold-lifecycle-message')
+    ).toHaveTextContent(
+      'Configuração enviada (24.5 °C · aguardando confirmação do ESP32)'
+    );
+    expect(screen.getByTestId('ac-threshold-applied-value')).toHaveTextContent(
+      '28.0 °C'
+    );
+    expect(screen.getByTestId('ac-threshold-error-badge')).toHaveTextContent(
+      '403 Forbidden'
+    );
+    expect(screen.getByTestId('ac-threshold-error-message')).toHaveTextContent(
+      'Permissão insuficiente: requer papel operator'
+    );
+
+    await fireEvent.changeText(screen.getByTestId('ac-threshold-input'), '25.5');
+    await fireEvent.press(screen.getByTestId('ac-threshold-submit-btn'));
+    expect(mutateMock).toHaveBeenCalledWith(25.5);
 
     await unmount();
   });

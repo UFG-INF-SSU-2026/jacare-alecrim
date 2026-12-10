@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState } from 'react';
+import type { UseMutationResult, UseQueryResult } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   type CO2TrendSeriesResult,
@@ -18,6 +19,7 @@ import {
 } from '@/domain';
 
 import { useAuthSession } from '../authSession';
+import type { ApiError } from '../client';
 import {
   ACTUATOR_CHANNEL_ID,
   SENSOR_CHANNEL_ID,
@@ -29,7 +31,7 @@ import {
 } from '../types';
 import type { WebSocketConnectionState } from '../wsClient';
 
-import { useAcThresholdStatus } from './useAcThreshold';
+import { useAcThresholdStatus, useUpdateAcThreshold } from './useAcThreshold';
 import { useChannels } from './useChannels';
 import { useHealthStatus } from './useHealthStatus';
 import { useLatestReadings } from './useLatestReadings';
@@ -55,6 +57,14 @@ export interface UseWardTelemetryResult {
   channels: Channel[];
   health: HealthStatusResponse | undefined;
   acThreshold: AcThresholdStatus | undefined;
+  acThresholdStatus: AcThresholdStatus | undefined;
+  acThresholdQuery: UseQueryResult<AcThresholdStatus, ApiError>;
+  updateAcThresholdMutation: UseMutationResult<
+    AcThresholdStatus,
+    ApiError,
+    number
+  >;
+  latestActuatorReading: Reading | null;
   errorMessage: string | null;
   isLoading: boolean;
   isRefetching: boolean;
@@ -152,6 +162,20 @@ export function useWardTelemetry(): UseWardTelemetryResult {
     enabled: canFetchProtected,
     retry: false,
   });
+  const updateAcThresholdMutation = useUpdateAcThreshold();
+  const { reset: resetAcThresholdMutation } = updateAcThresholdMutation;
+  const prevSessionTokenRef = useRef<string | null>(
+    session?.accessToken ?? null
+  );
+
+  useEffect(() => {
+    const nextToken = session?.accessToken ?? null;
+    if (prevSessionTokenRef.current !== nextToken) {
+      prevSessionTokenRef.current = nextToken;
+      resetAcThresholdMutation();
+    }
+  }, [session?.accessToken, resetAcThresholdMutation]);
+
   const readingsWs = useReadingsWebSocket({
     enabled: canFetchProtected,
     accessToken: session?.accessToken ?? null,
@@ -232,7 +256,13 @@ export function useWardTelemetry(): UseWardTelemetryResult {
     actuatorReadingsQuery.isError,
   ]);
 
-  const { snapshot, spo2Series, co2Series, eventFeed } = useMemo(() => {
+  const {
+    snapshot,
+    spo2Series,
+    co2Series,
+    eventFeed,
+    latestActuatorReading,
+  } = useMemo(() => {
     const isSensorLiveSuccess =
       canFetchProtected &&
       sensorReadingsQuery.isSuccess &&
@@ -324,11 +354,34 @@ export function useWardTelemetry(): UseWardTelemetryResult {
       nowMs: clockAnchorMs,
     });
 
+    const actuatorCandidates = effectiveActuatorReadings.filter(
+      (r) => r.channel_id === ACTUATOR_CHANNEL_ID
+    );
+    const latestActuator =
+      actuatorCandidates.length > 0
+        ? actuatorCandidates.reduce((latest, current) => {
+            const latestTs = latest.created_at
+              ? Date.parse(latest.created_at)
+              : Number.NaN;
+            const currentTs = current.created_at
+              ? Date.parse(current.created_at)
+              : Number.NaN;
+            if (Number.isFinite(latestTs) && Number.isFinite(currentTs)) {
+              return currentTs >= latestTs ? current : latest;
+            }
+            if (!Number.isFinite(latestTs) && Number.isFinite(currentTs)) {
+              return current;
+            }
+            return current;
+          })
+        : null;
+
     return {
       snapshot: dashboardSnapshot,
       spo2Series: spo2Trend,
       co2Series: co2Trend,
       eventFeed: feed,
+      latestActuatorReading: latestActuator,
     };
   }, [
     isAuthenticated,
@@ -378,6 +431,10 @@ export function useWardTelemetry(): UseWardTelemetryResult {
     channels: channelsQuery.data ?? [],
     health: healthQuery.data,
     acThreshold: acThresholdQuery.data,
+    acThresholdStatus: acThresholdQuery.data,
+    acThresholdQuery,
+    updateAcThresholdMutation,
+    latestActuatorReading,
     errorMessage,
     isLoading: healthQuery.isPending,
     isRefetching:
