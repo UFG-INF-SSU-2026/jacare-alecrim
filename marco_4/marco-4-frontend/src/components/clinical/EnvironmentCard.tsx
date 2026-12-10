@@ -11,6 +11,7 @@ import {
   useClinicalTheme,
 } from '@/theme';
 
+import { ProvenanceBadge } from './ProvenanceBadge';
 import { StatusBadge } from './StatusBadge';
 
 export interface EnvironmentCardProps {
@@ -19,7 +20,9 @@ export interface EnvironmentCardProps {
   testID?: string;
 }
 
-function statusLabelForCo2(status: RoomEnvironmentSnapshot['co2']['status']): string {
+function statusLabelForCo2(
+  status: RoomEnvironmentSnapshot['co2']['status']
+): string {
   switch (status) {
     case 'critical':
       return 'Crítico (> 1000 ppm)';
@@ -44,34 +47,37 @@ export function EnvironmentCard({
   const hasAlertRail =
     co2Status === 'warning' || co2Status === 'critical' || co2Status === 'stale';
 
-  const salubrityCells = [
+  const hardwareMetrics = [
     {
-      key: 'temp',
+      key: 'temperature',
+      fieldLabel: 'field1',
       label: 'Temperatura',
       value:
-        environment.temperatureC !== null
-          ? environment.temperatureC.toFixed(1)
+        environment.temperature.value !== null
+          ? environment.temperature.value.toFixed(1)
           : '--',
       unit: '°C',
-      isMissing: environment.temperatureC === null,
+      metric: environment.temperature,
     },
     {
       key: 'humidity',
+      fieldLabel: 'field2',
       label: 'Umidade',
       value:
-        environment.humidityPct !== null
-          ? environment.humidityPct.toFixed(0)
+        environment.humidity.value !== null
+          ? environment.humidity.value.toFixed(0)
           : '--',
       unit: '%',
-      isMissing: environment.humidityPct === null,
+      metric: environment.humidity,
     },
     {
       key: 'gas',
-      label: 'Gás / Odor',
+      fieldLabel: 'field3',
+      label: 'Gás inflamável',
       value:
-        environment.gasPpm !== null ? environment.gasPpm.toFixed(0) : '--',
+        environment.gas.value !== null ? environment.gas.value.toFixed(0) : '--',
       unit: 'ppm',
-      isMissing: environment.gasPpm === null,
+      metric: environment.gas,
     },
   ];
 
@@ -101,10 +107,7 @@ export function EnvironmentCard({
           <Text
             className="tabular-nums"
             style={[typography.telemetryMeta, { color: colors.textMuted }]}>
-            {roomId} · Canal 3499366 ·{' '}
-            {environment.source === 'live-api'
-              ? 'Leitura ao vivo'
-              : 'Linha de base clínica'}
+            {roomId} · CO2 simulado · Clima &amp; Gás (Canal 3499366)
           </Text>
         </View>
         <StatusBadge
@@ -115,11 +118,37 @@ export function EnvironmentCard({
       </View>
 
       <View className="p-4 gap-4">
-        <View className="flex-row flex-wrap items-end justify-between gap-3">
-          <View className="gap-1">
-            <Text style={[typography.cardTitle, { color: colors.textSecondary }]}>
-              CO2 / Qualidade do ar
+        {/* Sub-section 1: Simulated CO2 / Air Quality */}
+        <View
+          testID="environment-co2-block"
+          className="border p-3.5 gap-3"
+          style={[
+            continuousRadius('sm'),
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+            },
+          ]}>
+          <View className="flex-row flex-wrap items-center justify-between gap-2">
+            <View className="flex-row flex-wrap items-center gap-2">
+              <Text
+                style={[typography.cardTitle, { color: colors.textPrimary }]}>
+                CO2 / Qualidade do ar
+              </Text>
+              <ProvenanceBadge
+                origin={environment.co2.origin}
+                compact
+                testID="environment-co2-origin"
+              />
+            </View>
+            <Text
+              className="tabular-nums"
+              style={[typography.telemetryMeta, { color: colors.textMuted }]}>
+              LeituraQualidadeAr · janela 5 min
             </Text>
+          </View>
+
+          <View className="flex-row flex-wrap items-end justify-between gap-3">
             <View className="flex-row items-baseline gap-1.5">
               <Text
                 className="tabular-nums"
@@ -144,42 +173,44 @@ export function EnvironmentCard({
                 ppm
               </Text>
             </View>
-          </View>
 
-          <View
-            className="px-3.5 py-2.5 gap-0.5 min-w-[168px]"
-            style={[
-              continuousRadius('sm'),
-              { backgroundColor: colors.surfaceMuted },
-            ]}>
-            <Text style={[typography.caption, { color: colors.textSecondary }]}>
-              Média móvel 5 min
-            </Text>
-            <Text
-              className="tabular-nums"
+            <View
+              className="px-3.5 py-2.5 gap-0.5 min-w-[168px]"
               style={[
-                typography.vitalSecondary,
-                {
-                  color:
-                    co2Status === 'critical'
-                      ? co2Palette.fg
-                      : colors.textPrimary,
-                },
+                continuousRadius('sm'),
+                { backgroundColor: colors.surfaceMuted },
               ]}>
-              {environment.co2.windowAverage !== null
-                ? `${environment.co2.windowAverage} ppm`
-                : '--'}
-            </Text>
-            <Text
-              className="tabular-nums"
-              style={[typography.telemetryMeta, { color: colors.textMuted }]}>
-              Limite ≤ 1000 ppm · {formatEventClock(environment.co2.latestEventTime)}
-            </Text>
+              <Text style={[typography.caption, { color: colors.textSecondary }]}>
+                Média móvel 5 min
+              </Text>
+              <Text
+                className="tabular-nums"
+                style={[
+                  typography.vitalSecondary,
+                  {
+                    color:
+                      co2Status === 'critical'
+                        ? co2Palette.fg
+                        : colors.textPrimary,
+                  },
+                ]}>
+                {environment.co2.windowAverage !== null
+                  ? `${environment.co2.windowAverage} ppm`
+                  : '--'}
+              </Text>
+              <Text
+                className="tabular-nums"
+                style={[typography.telemetryMeta, { color: colors.textMuted }]}>
+                Limite ≤ 1000 ppm · {formatEventClock(environment.co2.latestEventTime)}
+              </Text>
+            </View>
           </View>
         </View>
 
+        {/* Sub-section 2: Physical ESP32 Climate & Flammable Gas (Canal 3499366) */}
         <View
-          className="flex-row border overflow-hidden"
+          testID="environment-esp32-block"
+          className="border overflow-hidden"
           style={[
             continuousRadius('sm'),
             {
@@ -187,43 +218,93 @@ export function EnvironmentCard({
               backgroundColor: colors.surfaceMuted,
             },
           ]}>
-          {salubrityCells.map((cell, index) => (
-            <View
-              key={cell.key}
-              className="flex-1 min-w-0 px-3 py-2.5 gap-1"
-              style={
-                index > 0
-                  ? {
-                      borderLeftWidth: 1,
-                      borderLeftColor: colors.border,
-                    }
-                  : undefined
-              }>
+          <View
+            className="px-3.5 py-2.5 flex-row flex-wrap items-center justify-between gap-2 border-b"
+            style={{
+              backgroundColor: colors.surface,
+              borderBottomColor: colors.border,
+            }}>
+            <View className="gap-0.5">
               <Text
-                numberOfLines={1}
-                style={[typography.caption, { color: colors.textSecondary }]}>
-                {cell.label}
+                style={[typography.cardTitle, { color: colors.textPrimary }]}>
+                Clima &amp; Gás (Canal 3499366)
               </Text>
-              <View className="flex-row items-baseline gap-1">
-                <Text
-                  className="tabular-nums"
-                  style={[
-                    typography.vitalSecondary,
-                    {
-                      color: cell.isMissing
-                        ? colors.status.stale.fg
-                        : colors.textPrimary,
-                    },
-                  ]}>
-                  {cell.value}
-                </Text>
-                <Text
-                  style={[typography.caption, { color: colors.textMuted }]}>
-                  {cell.unit}
-                </Text>
-              </View>
+              <Text
+                className="tabular-nums"
+                style={[typography.telemetryMeta, { color: colors.textMuted }]}>
+                ESP32_Sensores · DHT22 + MQ-2
+                {environment.sensorCreatedAt
+                  ? ` · ${formatEventClock(environment.sensorCreatedAt)}`
+                  : ''}
+              </Text>
             </View>
-          ))}
+            <ProvenanceBadge
+              origin={environment.sensorOrigin}
+              createdAt={environment.sensorCreatedAt}
+              testID="environment-esp32-origin"
+            />
+          </View>
+
+          <View className="flex-row flex-wrap">
+            {hardwareMetrics.map((item, index) => {
+              const isMissing = item.metric.value === null;
+              return (
+                <View
+                  key={item.key}
+                  testID={`env-metric-${item.key}`}
+                  className="flex-1 min-w-[110px] px-3 py-2.5 gap-1.5"
+                  style={
+                    index > 0
+                      ? {
+                          borderLeftWidth: 1,
+                          borderLeftColor: colors.border,
+                        }
+                      : undefined
+                  }>
+                  <View className="flex-row items-center justify-between gap-1">
+                    <Text
+                      numberOfLines={1}
+                      style={[typography.caption, { color: colors.textSecondary }]}>
+                      {item.label}
+                    </Text>
+                    <Text
+                      className="tabular-nums"
+                      style={[
+                        typography.telemetryMeta,
+                        { color: colors.textMuted },
+                      ]}>
+                      {item.fieldLabel}
+                    </Text>
+                  </View>
+                  <View className="flex-row items-baseline gap-1">
+                    <Text
+                      testID={`env-metric-${item.key}-value`}
+                      className="tabular-nums"
+                      style={[
+                        typography.vitalSecondary,
+                        {
+                          color: isMissing
+                            ? colors.status.stale.fg
+                            : colors.textPrimary,
+                        },
+                      ]}>
+                      {item.value}
+                    </Text>
+                    <Text
+                      style={[typography.caption, { color: colors.textMuted }]}>
+                      {item.unit}
+                    </Text>
+                  </View>
+                  <ProvenanceBadge
+                    origin={item.metric.origin}
+                    createdAt={item.metric.createdAt}
+                    compact
+                    testID={`env-metric-${item.key}-origin`}
+                  />
+                </View>
+              );
+            })}
+          </View>
         </View>
 
         {environment.hasNanSensorField && (

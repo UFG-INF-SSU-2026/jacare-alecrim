@@ -1,6 +1,7 @@
 import {
   ACTUATOR_CHANNEL_ID,
   SENSOR_CHANNEL_ID,
+  type FieldValue,
   type Reading,
   isNanFieldValue,
   parseFiniteFieldNumber,
@@ -12,9 +13,17 @@ import { checkWatermarkFreshness, deduplicateBySeqId } from './streamQuality';
 import {
   CLINICAL_ENVIRONMENT_THRESHOLDS,
   CLINICAL_VITAL_THRESHOLDS,
+  ESP32_SENSOR_LIMITS,
   WATERMARK_THRESHOLDS,
 } from './thresholds';
-import type { ActuatorId, DeduplicationResult } from './types';
+import {
+  parseBinaryActuatorState,
+  type ActuatorRelayState,
+  type DeduplicationResult,
+  type Esp32ActuatorId,
+  type HardwareTelemetryOrigin,
+  type TelemetryOrigin,
+} from './types';
 import {
   classifyHeartRate,
   classifySpO2,
@@ -47,15 +56,17 @@ export const CLINICAL_THRESHOLDS = {
 
 export interface SequencedEvent {
   seq_id: number | string;
-  tempoEvento: string;
+  tempoEvento: string | null;
 }
 
 export interface SpO2Sample extends SequencedEvent {
+  tempoEvento: string;
   spo2: number;
   heartRate?: number;
 }
 
 export interface AirQualitySample extends SequencedEvent {
+  tempoEvento: string;
   co2Ppm: number;
   temperatureC?: number | null;
   humidityPct?: number | null;
@@ -66,6 +77,7 @@ export type SequencedDeduplicationResult<T extends SequencedEvent> =
   DeduplicationResult<T>;
 
 export interface SlidingWindowEvaluation {
+  origin: 'simulated';
   latestValue: number | null;
   windowAverage: number | null;
   sampleCount: number;
@@ -80,25 +92,61 @@ export interface WatermarkStatus {
   ageSeconds: number | null;
 }
 
+export interface SensorMetricReading {
+  value: number | null;
+  origin: HardwareTelemetryOrigin;
+  createdAt: string | null;
+  isNan: boolean;
+}
+
 export interface RoomEnvironmentSnapshot {
+  /** Simulated indoor CO2 stream (`LeituraQualidadeAr`) */
   co2: SlidingWindowEvaluation;
+  /** Physical DHT22 temperature (`Canal 3499366 · field1`) */
+  temperature: SensorMetricReading;
+  /** Physical DHT22 relative humidity (`Canal 3499366 · field2`) */
+  humidity: SensorMetricReading;
+  /** Physical MQ-2 flammable gas (`Canal 3499366 · field3`) */
+  gas: SensorMetricReading;
+  /** Scalar convenience aliases mirroring `temperature.value` / `humidity.value` / `gas.value` (null when unavailable) */
   temperatureC: number | null;
   humidityPct: number | null;
   gasPpm: number | null;
+  /** Channel 3499366 provenance state (`live` | `cached` | `unavailable`) */
+  sensorOrigin: HardwareTelemetryOrigin;
+  /** Real server `created_at` timestamp from Canal 3499366 (never fabricated) */
+  sensorCreatedAt: string | null;
   hasNanSensorField: boolean;
-  source: 'live-api' | 'clinical-baseline';
 }
 
-export type ActuatorKey = ActuatorId;
+export type ActuatorKey = Esp32ActuatorId;
 
 export interface ActuatorStateItem {
-  id: ActuatorKey;
+  id: Esp32ActuatorId;
+  field: 'field1' | 'field2' | 'field3';
   label: string;
   deviceCode: string;
-  isOn: boolean;
-  stateLabel: string;
+  /** Confirmed relay state from Canal 3540202: `true` = Ligado, `false` = Desligado, `null` = Indisponível */
+  isOn: boolean | null;
+  state: ActuatorRelayState;
+  origin: HardwareTelemetryOrigin;
+  createdAt: string | null;
+  stateLabel: 'Ligado' | 'Desligado' | 'Indisponível';
   status: ClinicalStatus;
   detail: string;
+}
+
+export interface AppCalculatedAction {
+  id: 'app-action-spo2-emergency' | 'app-action-co2-exhaust';
+  target: 'painel_enfermagem' | 'ar_condicionado_quarto';
+  label: string;
+  actionCode: 'acionar_emergencia' | 'aumentar_exaustao';
+  origin: 'simulated';
+  active: boolean;
+  status: ClinicalStatus;
+  stateLabel: string;
+  detail: string;
+  eventTime: string | null;
 }
 
 export interface WardTicket {
@@ -107,7 +155,7 @@ export interface WardTicket {
   severity: 'warning' | 'critical';
   title: string;
   actionCode: 'acionar_emergencia' | 'aumentar_exaustao';
-  eventTime: string;
+  eventTime: string | null;
 }
 
 export interface WardDashboardSnapshot {
@@ -117,8 +165,16 @@ export interface WardDashboardSnapshot {
   spo2: SlidingWindowEvaluation;
   heartRateBpm: number | null;
   heartRateStatus: ClinicalStatus;
+  heartRateOrigin: 'simulated';
   environment: RoomEnvironmentSnapshot;
+  /** Confirmed physical ESP32 relays from Canal 3540202 (field1..field3 only) */
+  esp32Actuators: ActuatorStateItem[];
+  /** Alias for `esp32Actuators` containing ONLY confirmed Canal 3540202 relays */
   actuators: ActuatorStateItem[];
+  actuatorOrigin: HardwareTelemetryOrigin;
+  actuatorCreatedAt: string | null;
+  /** Local app-calculated actions/alerts from simulated SpO2 & CO2 (NOT confirmed by ESP32) */
+  appCalculatedActions: AppCalculatedAction[];
   tickets: WardTicket[];
   watermark: WatermarkStatus;
   duplicateSeqIdCount: number;
@@ -126,17 +182,34 @@ export interface WardDashboardSnapshot {
 
 /**
  * Deduplicates incoming telemetry events by `seq_id` via the canonical
- * `deduplicateBySeqId` helper in `streamQuality.ts`, preserving chronological Event-Time order.
+ * `deduplicateBySeqId` helper in `streamQuality.ts`, preserving chronological Event-Time order
+ * without fabricating synthetic timestamps when `tempoEvento` is null.
  */
 export function deduplicateReadingsBySeqId<T extends SequencedEvent>(
   events: readonly T[]
 ): DeduplicationResult<T> {
   const deduped = deduplicateBySeqId(events);
-  const items = [...deduped.items].sort(
-    (a, b) => Date.parse(a.tempoEvento) - Date.parse(b.tempoEvento)
-  );
+  const indexed = deduped.items.map((item, order) => ({
+    item,
+    order,
+    ts: item.tempoEvento ? Date.parse(item.tempoEvento) : Number.NaN,
+  }));
 
-  return { items, duplicateCount: deduped.duplicateCount };
+  indexed.sort((a, b) => {
+    const aValid = Number.isFinite(a.ts);
+    const bValid = Number.isFinite(b.ts);
+    if (aValid && bValid) {
+      return a.ts - b.ts || a.order - b.order;
+    }
+    if (aValid && !bValid) return 1;
+    if (!aValid && bValid) return -1;
+    return a.order - b.order;
+  });
+
+  return {
+    items: indexed.map((entry) => entry.item),
+    duplicateCount: deduped.duplicateCount,
+  };
 }
 
 /**
@@ -230,7 +303,7 @@ export function classifyHeartRateStatus(
 }
 
 /**
- * Computes the 30-second Event-Time sliding-window average for SpO2 readings
+ * Computes the 30-second Event-Time sliding-window average for simulated SpO2 readings
  * by delegating to canonical `evaluateSpO2Window` in `vitalsEvaluator.ts`.
  * Critical trigger: 30s average < 90% -> `acionar_emergencia`.
  */
@@ -242,6 +315,7 @@ export function computeSpO2Window(
 
   if (evaluated.windowSampleCount === 0 || evaluated.latestSpo2 === null) {
     return {
+      origin: 'simulated',
       latestValue: null,
       windowAverage: null,
       sampleCount: 0,
@@ -258,6 +332,7 @@ export function computeSpO2Window(
       : classifySpO2Status(evaluated.latestSpo2, evaluated.windowAverage, false);
 
   return {
+    origin: 'simulated',
     latestValue: evaluated.latestSpo2,
     windowAverage: evaluated.windowAverage,
     sampleCount: evaluated.windowSampleCount,
@@ -271,7 +346,7 @@ export function computeSpO2Window(
 }
 
 /**
- * Computes the 5-minute Event-Time sliding-window average for CO2 readings
+ * Computes the 5-minute Event-Time sliding-window average for simulated CO2 readings
  * by delegating to canonical `evaluateCO2Window` in `environmentEvaluator.ts`.
  * Critical trigger: 5m average > 1000 ppm -> `aumentar_exaustao`.
  */
@@ -283,6 +358,7 @@ export function computeCo2Window(
 
   if (evaluated.windowSampleCount === 0 || evaluated.latestCo2 === null) {
     return {
+      origin: 'simulated',
       latestValue: null,
       windowAverage: null,
       sampleCount: 0,
@@ -299,6 +375,7 @@ export function computeCo2Window(
       : classifyCo2Status(evaluated.latestCo2, evaluated.windowAverage, false);
 
   return {
+    origin: 'simulated',
     latestValue: Math.round(evaluated.latestCo2),
     windowAverage:
       evaluated.windowAverage !== null ? Math.round(evaluated.windowAverage) : null,
@@ -312,105 +389,210 @@ export function computeCo2Window(
   };
 }
 
+function buildEsp32RelayItem(params: {
+  id: Esp32ActuatorId;
+  field: 'field1' | 'field2' | 'field3';
+  label: string;
+  deviceCode: string;
+  rawValue: FieldValue | undefined;
+  channelOrigin: HardwareTelemetryOrigin;
+  createdAt: string | null;
+}): ActuatorStateItem {
+  const { id, field, label, deviceCode, rawValue, channelOrigin, createdAt } =
+    params;
+
+  if (channelOrigin === 'unavailable') {
+    return {
+      id,
+      field,
+      label,
+      deviceCode,
+      isOn: null,
+      state: 'unavailable',
+      origin: 'unavailable',
+      createdAt: null,
+      stateLabel: 'Indisponível',
+      status: 'stale',
+      detail: `Canal ${ACTUATOR_CHANNEL_ID} · ${field} sem leitura confirmada`,
+    };
+  }
+
+  const binary = parseBinaryActuatorState(rawValue);
+  if (binary === null) {
+    return {
+      id,
+      field,
+      label,
+      deviceCode,
+      isOn: null,
+      state: 'unavailable',
+      origin: 'unavailable',
+      createdAt,
+      stateLabel: 'Indisponível',
+      status: 'stale',
+      detail: `Canal ${ACTUATOR_CHANNEL_ID} · ${field} ausente ou inválido`,
+    };
+  }
+
+  if (binary) {
+    return {
+      id,
+      field,
+      label,
+      deviceCode,
+      isOn: true,
+      state: 'on',
+      origin: channelOrigin,
+      createdAt,
+      stateLabel: 'Ligado',
+      status: 'actuatorActive',
+      detail: `Canal ${ACTUATOR_CHANNEL_ID} · ${field} confirmado ligado pelo ESP32`,
+    };
+  }
+
+  return {
+    id,
+    field,
+    label,
+    deviceCode,
+    isOn: false,
+    state: 'off',
+    origin: channelOrigin,
+    createdAt,
+    stateLabel: 'Desligado',
+    status: 'stale',
+    detail: `Canal ${ACTUATOR_CHANNEL_ID} · ${field} confirmado desligado pelo ESP32`,
+  };
+}
+
+/**
+ * Separates confirmed physical ESP32 actuators (Canal 3540202 `field1..field3` ONLY)
+ * from local app-calculated clinical/environmental actions (`aumentar_exaustao` and
+ * `acionar_emergencia` on `painel_enfermagem`) and clinical tickets.
+ */
 export function deriveActuatorsAndTickets(params: {
   latestActuatorReading: Reading | null;
+  actuatorOrigin?: HardwareTelemetryOrigin;
   spo2Eval: SlidingWindowEvaluation;
   co2Eval: SlidingWindowEvaluation;
-  nowIso: string;
-}): { actuators: ActuatorStateItem[]; tickets: WardTicket[] } {
-  const { latestActuatorReading, spo2Eval, co2Eval, nowIso } = params;
+}): {
+  esp32Actuators: ActuatorStateItem[];
+  actuators: ActuatorStateItem[];
+  actuatorOrigin: HardwareTelemetryOrigin;
+  actuatorCreatedAt: string | null;
+  appCalculatedActions: AppCalculatedAction[];
+  tickets: WardTicket[];
+} {
+  const { latestActuatorReading, spo2Eval, co2Eval } = params;
 
-  const acRaw = parseFiniteFieldNumber(latestActuatorReading?.fields.field1);
-  const humRaw = parseFiniteFieldNumber(latestActuatorReading?.fields.field2);
-  const ventRaw = parseFiniteFieldNumber(latestActuatorReading?.fields.field3);
+  const requestedOrigin: HardwareTelemetryOrigin =
+    params.actuatorOrigin ?? (latestActuatorReading ? 'live' : 'unavailable');
+  const effectiveChannelOrigin: HardwareTelemetryOrigin =
+    latestActuatorReading === null ? 'unavailable' : requestedOrigin;
+  const actuatorCreatedAt =
+    effectiveChannelOrigin === 'unavailable'
+      ? null
+      : (latestActuatorReading?.created_at ?? null);
+
+  const esp32Actuators: ActuatorStateItem[] = [
+    buildEsp32RelayItem({
+      id: 'ar_condicionado_quarto',
+      field: 'field1',
+      label: 'Ar-condicionado',
+      deviceCode: `canal-${ACTUATOR_CHANNEL_ID}-f1`,
+      rawValue: latestActuatorReading?.fields.field1,
+      channelOrigin: effectiveChannelOrigin,
+      createdAt: actuatorCreatedAt,
+    }),
+    buildEsp32RelayItem({
+      id: 'umidificador_quarto',
+      field: 'field2',
+      label: 'Umidificador',
+      deviceCode: `canal-${ACTUATOR_CHANNEL_ID}-f2`,
+      rawValue: latestActuatorReading?.fields.field2,
+      channelOrigin: effectiveChannelOrigin,
+      createdAt: actuatorCreatedAt,
+    }),
+    buildEsp32RelayItem({
+      id: 'ventilacao_quarto',
+      field: 'field3',
+      label: 'Ventilação do quarto',
+      deviceCode: `canal-${ACTUATOR_CHANNEL_ID}-f3`,
+      rawValue: latestActuatorReading?.fields.field3,
+      channelOrigin: effectiveChannelOrigin,
+      createdAt: actuatorCreatedAt,
+    }),
+  ];
+
+  const hasAnyValidActuator = esp32Actuators.some((a) => a.isOn !== null);
+  const resolvedActuatorOrigin: HardwareTelemetryOrigin = hasAnyValidActuator
+    ? effectiveChannelOrigin
+    : 'unavailable';
 
   const isCo2Critical = co2Eval.status === 'critical';
   const isSpo2Critical = spo2Eval.status === 'critical';
 
-  const acOn = acRaw === 1 || isCo2Critical;
-  const humOn = humRaw === 1;
-  const ventOn = ventRaw === 1 || isCo2Critical;
-
-  const actuators: ActuatorStateItem[] = [
-    {
-      id: 'ar_condicionado_quarto',
-      label: 'Ar-condicionado / Exaustão',
-      deviceCode: 'ar_condicionado_quarto',
-      isOn: acOn,
-      stateLabel: isCo2Critical
-        ? 'Exaustão máxima'
-        : acOn
-          ? 'Ligado'
-          : 'Desligado',
-      status: isCo2Critical ? 'critical' : acOn ? 'actuatorActive' : 'stale',
-      detail: isCo2Critical
-        ? 'Ação automática: aumentar_exaustao (CO2 > 1000 ppm)'
-        : acOn
-          ? `Canal ${ACTUATOR_CHANNEL_ID} · field1 ativo`
-          : `Canal ${ACTUATOR_CHANNEL_ID} · em espera`,
-    },
-    {
-      id: 'umidificador_quarto',
-      label: 'Umidificador',
-      deviceCode: `canal-${ACTUATOR_CHANNEL_ID}-f2`,
-      isOn: humOn,
-      stateLabel: humOn ? 'Ligado' : 'Desligado',
-      status: humOn ? 'actuatorActive' : 'stale',
-      detail: humOn
-        ? 'Controle de umidade relativa ativo'
-        : 'Umidade dentro da faixa operacional',
-    },
-    {
-      id: 'ventilacao_quarto',
-      label: 'Ventilação do quarto',
-      deviceCode: `canal-${ACTUATOR_CHANNEL_ID}-f3`,
-      isOn: ventOn,
-      stateLabel: ventOn ? 'Ligado' : 'Desligado',
-      status: isCo2Critical ? 'warning' : ventOn ? 'actuatorActive' : 'stale',
-      detail: ventOn
-        ? 'Renovação contínua de ar em quarto-204'
-        : 'Renovação passiva',
-    },
-    {
-      id: 'painel_enfermagem',
-      label: 'Painel de enfermagem',
-      deviceCode: 'painel_enfermagem',
-      isOn: isSpo2Critical,
-      stateLabel: isSpo2Critical ? 'Emergência ativa' : 'Em espera',
-      status: isSpo2Critical ? 'critical' : 'normal',
-      detail: isSpo2Critical
-        ? 'SpO2 média 30s < 90% · acionar_emergencia'
-        : 'Monitoramento contínuo sem alarmes críticos',
-    },
-  ];
-
+  const appCalculatedActions: AppCalculatedAction[] = [];
   const tickets: WardTicket[] = [];
+
   if (isSpo2Critical) {
+    appCalculatedActions.push({
+      id: 'app-action-spo2-emergency',
+      target: 'painel_enfermagem',
+      label: 'Painel de enfermagem',
+      actionCode: 'acionar_emergencia',
+      origin: 'simulated',
+      active: true,
+      status: 'critical',
+      stateLabel: 'Emergência ativa',
+      detail: `SpO2 média 30s em ${spo2Eval.windowAverage ?? '--'}% (< 90%) · alerta calculado localmente no app (não confirmado pelo ESP32)`,
+      eventTime: spo2Eval.latestEventTime,
+    });
     tickets.push({
       id: 'ticket-spo2-emergency',
       role: 'Enfermagem',
       severity: 'critical',
       title: `Dessaturação crítica em ${WARD_PATIENT_ID} (Média 30s: ${spo2Eval.windowAverage ?? '--'}%)`,
       actionCode: 'acionar_emergencia',
-      eventTime: spo2Eval.latestEventTime ?? nowIso,
+      eventTime: spo2Eval.latestEventTime,
     });
   }
+
   if (isCo2Critical) {
+    appCalculatedActions.push({
+      id: 'app-action-co2-exhaust',
+      target: 'ar_condicionado_quarto',
+      label: 'Recomendação de exaustão (CO2)',
+      actionCode: 'aumentar_exaustao',
+      origin: 'simulated',
+      active: true,
+      status: 'critical',
+      stateLabel: 'Exaustão sugerida',
+      detail: `CO2 média 5 min em ${co2Eval.windowAverage ?? '--'} ppm (> 1000 ppm) · ação calculada localmente no app (não confirmada pelo ESP32)`,
+      eventTime: co2Eval.latestEventTime,
+    });
     tickets.push({
       id: 'ticket-co2-hygiene',
       role: 'Higienização',
       severity: 'critical',
       title: `CO2 acima de 1000 ppm em ${WARD_ROOM_ID} (Média 5m: ${co2Eval.windowAverage ?? '--'} ppm)`,
       actionCode: 'aumentar_exaustao',
-      eventTime: co2Eval.latestEventTime ?? nowIso,
+      eventTime: co2Eval.latestEventTime,
     });
   }
 
-  return { actuators, tickets };
+  return {
+    esp32Actuators,
+    actuators: esp32Actuators,
+    actuatorOrigin: resolvedActuatorOrigin,
+    actuatorCreatedAt,
+    appCalculatedActions,
+    tickets,
+  };
 }
 
 /**
- * Generates deterministic baseline physiological (SpO2 / HR) and CO2 window samples
+ * Generates deterministic simulated baseline physiological (SpO2 / HR) and CO2 window samples
  * anchored to `nowMs` when the ThingSpeak hardware channels only emit DHT + Gas + Actuators.
  */
 export function buildClinicalBaselineStreams(nowMs: number): {
@@ -420,7 +602,9 @@ export function buildClinicalBaselineStreams(nowMs: number): {
   const spo2Values = [97, 98, 97, 98];
   const spo2Samples: SpO2Sample[] = spo2Values.map((spo2, idx) => ({
     seq_id: `spo2-base-${idx + 1}`,
-    tempoEvento: new Date(nowMs - (spo2Values.length - 1 - idx) * 8_000).toISOString(),
+    tempoEvento: new Date(
+      nowMs - (spo2Values.length - 1 - idx) * 8_000
+    ).toISOString(),
     spo2,
     heartRate: 72 + (idx % 2),
   }));
@@ -428,11 +612,51 @@ export function buildClinicalBaselineStreams(nowMs: number): {
   const co2Values = [615, 628, 634, 642, 638];
   const co2Samples: AirQualitySample[] = co2Values.map((co2Ppm, idx) => ({
     seq_id: `co2-base-${idx + 1}`,
-    tempoEvento: new Date(nowMs - (co2Values.length - 1 - idx) * 60_000).toISOString(),
+    tempoEvento: new Date(
+      nowMs - (co2Values.length - 1 - idx) * 60_000
+    ).toISOString(),
     co2Ppm,
   }));
 
   return { spo2Samples, co2Samples };
+}
+
+function parseSensorMetric(params: {
+  raw: FieldValue | undefined;
+  min: number;
+  max: number;
+  channelOrigin: HardwareTelemetryOrigin;
+  createdAt: string | null;
+}): SensorMetricReading {
+  const { raw, min, max, channelOrigin, createdAt } = params;
+
+  if (channelOrigin === 'unavailable') {
+    return {
+      value: null,
+      origin: 'unavailable',
+      createdAt: null,
+      isNan: false,
+    };
+  }
+
+  const isNan = isNanFieldValue(raw);
+  const parsed = parseFiniteFieldNumber(raw);
+
+  if (parsed === null || parsed < min || parsed > max) {
+    return {
+      value: null,
+      origin: 'unavailable',
+      createdAt,
+      isNan,
+    };
+  }
+
+  return {
+    value: parsed,
+    origin: channelOrigin,
+    createdAt,
+    isNan: false,
+  };
 }
 
 function highestSeverity(statuses: readonly ClinicalStatus[]): ClinicalStatus {
@@ -443,25 +667,28 @@ function highestSeverity(statuses: readonly ClinicalStatus[]): ClinicalStatus {
 }
 
 /**
- * Builds the complete Slice 1 dashboard snapshot by merging live backend channel readings
- * (`3499366` Sensores & `3540202` Atuadores) with Event-Time sliding-window evaluators.
+ * Builds the complete ward dashboard snapshot by merging real ESP32 channel readings
+ * (`3499366` Sensores & `3540202` Atuadores) with explicit provenance states
+ * (`live` | `cached` | `unavailable`) and simulated Event-Time clinical streams (`simulated`).
+ * Never invents numeric sensor fallbacks or fabricated `created_at` timestamps.
  */
 export function buildWardDashboardSnapshot(params: {
   sensorReadings: readonly Reading[];
   actuatorReadings: readonly Reading[];
+  sensorOrigin?: HardwareTelemetryOrigin;
+  actuatorOrigin?: HardwareTelemetryOrigin;
   spo2Samples?: readonly SpO2Sample[];
   co2Samples?: readonly AirQualitySample[];
   nowMs?: number;
 }): WardDashboardSnapshot {
   const nowMs = params.nowMs ?? Date.now();
-  const nowIso = new Date(nowMs).toISOString();
 
-  // Deduplicate live hardware readings by entry_id (seq_id equivalent from ThingSpeak)
+  // Deduplicate hardware readings by entry_id preserving real server created_at (never nowIso)
   const sequencedSensorReadings = params.sensorReadings
     .filter((r) => r.channel_id === SENSOR_CHANNEL_ID)
     .map((r, idx) => ({
       seq_id: r.entry_id ?? `sensor-${r.created_at ?? idx}`,
-      tempoEvento: r.created_at ?? nowIso,
+      tempoEvento: r.created_at ?? null,
       reading: r,
     }));
   const dedupSensors = deduplicateReadingsBySeqId(sequencedSensorReadings);
@@ -474,7 +701,7 @@ export function buildWardDashboardSnapshot(params: {
     .filter((r) => r.channel_id === ACTUATOR_CHANNEL_ID)
     .map((r, idx) => ({
       seq_id: r.entry_id ?? `actuator-${r.created_at ?? idx}`,
-      tempoEvento: r.created_at ?? nowIso,
+      tempoEvento: r.created_at ?? null,
       reading: r,
     }));
   const dedupActuators = deduplicateReadingsBySeqId(sequencedActuatorReadings);
@@ -491,16 +718,20 @@ export function buildWardDashboardSnapshot(params: {
     params.co2Samples ?? baseline.co2Samples
   );
 
-  // Latest event timestamp uses real live backend hardware timestamps when present
+  // Latest event timestamp uses real hardware timestamps when present
   // (never masked by synthetic baseline Date.now() clocks), plus any explicit clinical streams.
-  const liveHardwareTimestamps = [
+  const hardwareTimestamps = [
     latestSensor?.created_at ?? null,
     latestActuator?.created_at ?? null,
   ].filter((t): t is string => t !== null && Number.isFinite(Date.parse(t)));
 
   const explicitClinicalTimestamps = [
-    params.spo2Samples ? dedupSpo2.items[dedupSpo2.items.length - 1]?.tempoEvento ?? null : null,
-    params.co2Samples ? dedupCo2.items[dedupCo2.items.length - 1]?.tempoEvento ?? null : null,
+    params.spo2Samples
+      ? (dedupSpo2.items[dedupSpo2.items.length - 1]?.tempoEvento ?? null)
+      : null,
+    params.co2Samples
+      ? (dedupCo2.items[dedupCo2.items.length - 1]?.tempoEvento ?? null)
+      : null,
   ].filter((t): t is string => t !== null && Number.isFinite(Date.parse(t)));
 
   const fallbackTimestamps = [
@@ -509,8 +740,8 @@ export function buildWardDashboardSnapshot(params: {
   ].filter((t): t is string => t !== null && Number.isFinite(Date.parse(t)));
 
   const candidateTimestamps =
-    liveHardwareTimestamps.length > 0 || explicitClinicalTimestamps.length > 0
-      ? [...liveHardwareTimestamps, ...explicitClinicalTimestamps]
+    hardwareTimestamps.length > 0 || explicitClinicalTimestamps.length > 0
+      ? [...hardwareTimestamps, ...explicitClinicalTimestamps]
       : fallbackTimestamps;
 
   const latestEventTime =
@@ -532,28 +763,61 @@ export function buildWardDashboardSnapshot(params: {
 
   const co2Eval = computeCo2Window(dedupCo2.items, watermark.isStale);
 
-  const hasLiveSensor = latestSensor !== null;
-  const hasNanSensorField = hasLiveSensor
-    ? isNanFieldValue(latestSensor.fields.field1) ||
-      isNanFieldValue(latestSensor.fields.field2) ||
-      isNanFieldValue(latestSensor.fields.field3)
-    : false;
+  const requestedSensorOrigin: HardwareTelemetryOrigin =
+    params.sensorOrigin ?? (latestSensor ? 'live' : 'unavailable');
+  const effectiveSensorChannelOrigin: HardwareTelemetryOrigin =
+    latestSensor === null ? 'unavailable' : requestedSensorOrigin;
+  const sensorCreatedAt =
+    effectiveSensorChannelOrigin === 'unavailable'
+      ? null
+      : (latestSensor?.created_at ?? null);
 
-  const temperatureC = hasLiveSensor
-    ? parseFiniteFieldNumber(latestSensor.fields.field1)
-    : 22.4;
-  const humidityPct = hasLiveSensor
-    ? parseFiniteFieldNumber(latestSensor.fields.field2)
-    : 51.0;
-  const gasPpm = hasLiveSensor
-    ? parseFiniteFieldNumber(latestSensor.fields.field3)
-    : 12.0;
+  const temperature = parseSensorMetric({
+    raw: latestSensor?.fields.field1,
+    min: ESP32_SENSOR_LIMITS.temperatureC.min,
+    max: ESP32_SENSOR_LIMITS.temperatureC.max,
+    channelOrigin: effectiveSensorChannelOrigin,
+    createdAt: sensorCreatedAt,
+  });
+  const humidity = parseSensorMetric({
+    raw: latestSensor?.fields.field2,
+    min: ESP32_SENSOR_LIMITS.humidityPct.min,
+    max: ESP32_SENSOR_LIMITS.humidityPct.max,
+    channelOrigin: effectiveSensorChannelOrigin,
+    createdAt: sensorCreatedAt,
+  });
+  const gas = parseSensorMetric({
+    raw: latestSensor?.fields.field3,
+    min: ESP32_SENSOR_LIMITS.gasPpm.min,
+    max: ESP32_SENSOR_LIMITS.gasPpm.max,
+    channelOrigin: effectiveSensorChannelOrigin,
+    createdAt: sensorCreatedAt,
+  });
 
-  const { actuators, tickets } = deriveActuatorsAndTickets({
+  const hasAnyValidSensorField =
+    temperature.value !== null ||
+    humidity.value !== null ||
+    gas.value !== null;
+  const resolvedSensorOrigin: HardwareTelemetryOrigin = hasAnyValidSensorField
+    ? effectiveSensorChannelOrigin
+    : 'unavailable';
+
+  const hasNanSensorField =
+    effectiveSensorChannelOrigin !== 'unavailable' &&
+    (temperature.isNan || humidity.isNan || gas.isNan);
+
+  const {
+    esp32Actuators,
+    actuators,
+    actuatorOrigin,
+    actuatorCreatedAt,
+    appCalculatedActions,
+    tickets,
+  } = deriveActuatorsAndTickets({
     latestActuatorReading: latestActuator,
+    actuatorOrigin: params.actuatorOrigin,
     spo2Eval,
     co2Eval,
-    nowIso,
   });
 
   const overallStatus = highestSeverity([
@@ -570,15 +834,24 @@ export function buildWardDashboardSnapshot(params: {
     spo2: spo2Eval,
     heartRateBpm: latestHeartRate,
     heartRateStatus,
+    heartRateOrigin: 'simulated',
     environment: {
       co2: co2Eval,
-      temperatureC,
-      humidityPct,
-      gasPpm,
+      temperature,
+      humidity,
+      gas,
+      temperatureC: temperature.value,
+      humidityPct: humidity.value,
+      gasPpm: gas.value,
+      sensorOrigin: resolvedSensorOrigin,
+      sensorCreatedAt,
       hasNanSensorField,
-      source: hasLiveSensor ? 'live-api' : 'clinical-baseline',
     },
+    esp32Actuators,
     actuators,
+    actuatorOrigin,
+    actuatorCreatedAt,
+    appCalculatedActions,
     tickets,
     watermark,
     duplicateSeqIdCount:
@@ -598,4 +871,24 @@ export function formatEventClock(iso: string | null): string {
   const mm = String(date.getMinutes()).padStart(2, '0');
   const ss = String(date.getSeconds()).padStart(2, '0');
   return `${hh}:${mm}:${ss}`;
+}
+
+/** Formats a TelemetryOrigin badge label preserving real `createdAt` clock for cached readings */
+export function formatProvenanceLabel(
+  origin: TelemetryOrigin,
+  createdAt?: string | null
+): string {
+  switch (origin) {
+    case 'simulated':
+      return 'Simulado';
+    case 'live':
+      return 'Ao vivo';
+    case 'cached':
+      return createdAt
+        ? `Última leitura · ${formatEventClock(createdAt)}`
+        : 'Última leitura';
+    case 'unavailable':
+    default:
+      return 'Indisponível';
+  }
 }

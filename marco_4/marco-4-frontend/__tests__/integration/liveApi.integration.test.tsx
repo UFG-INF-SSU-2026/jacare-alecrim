@@ -137,7 +137,7 @@ describe('Live FastAPI Front-to-Back Integration (http://localhost:8000)', () =>
       () => {
         expect(hook.result.current.connectionState).toBe('online');
         expect(hook.result.current.channels.length).toBeGreaterThanOrEqual(2);
-        expect(hook.result.current.snapshot.environment.source).toBe('live-api');
+        expect(hook.result.current.snapshot.environment.sensorOrigin).toBe('live');
       },
       { timeout: 10_000 }
     );
@@ -159,7 +159,7 @@ describe('Live FastAPI Front-to-Back Integration (http://localhost:8000)', () =>
     await waitFor(
       () => {
         expect(screen.getByText('API conectada')).toBeTruthy();
-        expect(screen.getByText(/Leitura ao vivo/)).toBeTruthy();
+        expect(screen.getByTestId('environment-esp32-origin')).toHaveTextContent('Ao vivo');
         expect(screen.getByTestId('vital-card-spo2')).toBeTruthy();
         expect(screen.getByTestId('environment-card')).toBeTruthy();
         expect(screen.getByTestId('actuator-status-panel')).toBeTruthy();

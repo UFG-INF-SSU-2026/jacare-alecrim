@@ -14,6 +14,10 @@ export {
   EnvironmentCard,
   type EnvironmentCardProps,
 } from './EnvironmentCard';
+export {
+  ProvenanceBadge,
+  type ProvenanceBadgeProps,
+} from './ProvenanceBadge';
 export { StatusBadge, type StatusBadgeProps } from './StatusBadge';
 export { VitalCard, type VitalCardProps } from './VitalCard';
 export {

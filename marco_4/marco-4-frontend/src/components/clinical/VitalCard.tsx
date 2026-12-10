@@ -2,6 +2,7 @@ import React from 'react';
 import { Text, View } from 'react-native';
 
 import { formatEventClock } from '@/domain/clinicalTelemetry';
+import type { TelemetryOrigin } from '@/domain/types';
 import {
   type ClinicalStatus,
   continuousRadius,
@@ -9,6 +10,7 @@ import {
   useClinicalTheme,
 } from '@/theme';
 
+import { ProvenanceBadge } from './ProvenanceBadge';
 import { StatusBadge } from './StatusBadge';
 
 export interface VitalCardProps {
@@ -18,6 +20,8 @@ export interface VitalCardProps {
   unit: string;
   status: ClinicalStatus;
   statusLabel: string;
+  /** Explicit data provenance badge (defaults to `'simulated'` for SpO2 / Heart Rate) */
+  origin?: TelemetryOrigin;
   /** Optional sliding-window readout (e.g., 30-second SpO2 average) */
   windowLabel?: string;
   windowValue?: number | null;
@@ -34,6 +38,7 @@ export function VitalCard({
   unit,
   status,
   statusLabel,
+  origin = 'simulated',
   windowLabel,
   windowValue,
   thresholdHint,
@@ -70,10 +75,18 @@ export function VitalCard({
           backgroundColor: hasAlertRail ? statusPalette.bg : colors.surface,
           borderBottomColor: colors.border,
         }}>
-        <View className="flex-1 min-w-0 gap-0.5">
-          <Text style={[typography.cardTitle, { color: colors.textPrimary }]}>
-            {title}
-          </Text>
+        <View className="flex-1 min-w-0 gap-1">
+          <View className="flex-row flex-wrap items-center gap-2">
+            <Text style={[typography.cardTitle, { color: colors.textPrimary }]}>
+              {title}
+            </Text>
+            <ProvenanceBadge
+              origin={origin}
+              createdAt={eventTime}
+              compact
+              testID={testID ? `${testID}-origin` : undefined}
+            />
+          </View>
           <Text
             className="tabular-nums"
             style={[typography.telemetryMeta, { color: colors.textMuted }]}>

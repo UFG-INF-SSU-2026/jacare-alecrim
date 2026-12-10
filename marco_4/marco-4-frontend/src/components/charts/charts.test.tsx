@@ -43,6 +43,12 @@ describe('Slice 2 Universal Charts & Clinical Event Log', () => {
 
     expect(screen.getByTestId('spo2-trend-chart')).toBeTruthy();
     expect(screen.getByTestId('co2-trend-chart')).toBeTruthy();
+    expect(screen.getByTestId('spo2-trend-chart-origin')).toHaveTextContent(
+      'Simulado'
+    );
+    expect(screen.getByTestId('co2-trend-chart-origin')).toHaveTextContent(
+      'Simulado'
+    );
     expect(screen.getByText('Tendência SpO2 (Janela 30s)')).toBeTruthy();
     expect(screen.getByText('Limite crítico (90%)')).toBeTruthy();
     expect(screen.getByText('Tendência CO2 (Janela 5 min)')).toBeTruthy();

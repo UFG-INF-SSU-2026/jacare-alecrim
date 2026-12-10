@@ -290,6 +290,7 @@ export default function WardDashboardScreen() {
                     testID="vital-card-spo2"
                     title="Saturação de oxigênio (SpO2)"
                     subtitle="LeituraSpO2 · janela móvel 30s"
+                    origin={snapshot.spo2.origin}
                     value={snapshot.spo2.latestValue}
                     unit="%"
                     status={snapshot.spo2.status}
@@ -305,6 +306,7 @@ export default function WardDashboardScreen() {
                     testID="vital-card-hr"
                     title="Frequência cardíaca"
                     subtitle={`${snapshot.patientId} · monitoramento contínuo`}
+                    origin={snapshot.heartRateOrigin}
                     value={snapshot.heartRateBpm}
                     unit="bpm"
                     status={snapshot.heartRateStatus}
@@ -329,7 +331,10 @@ export default function WardDashboardScreen() {
               }}>
               <ActuatorStatusPanel
                 roomId={snapshot.roomId}
-                actuators={snapshot.actuators}
+                actuators={snapshot.esp32Actuators}
+                actuatorOrigin={snapshot.actuatorOrigin}
+                actuatorCreatedAt={snapshot.actuatorCreatedAt}
+                appCalculatedActions={snapshot.appCalculatedActions}
                 tickets={snapshot.tickets}
               />
             </View>

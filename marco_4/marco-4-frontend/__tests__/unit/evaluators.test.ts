@@ -409,21 +409,32 @@ describe('environmentEvaluator — CO2, Room Climate & Actuators', () => {
       expect(actuators.nursingCallPanel.status).toBe('normal');
     });
 
-    it('activates AC Exhaust and Humidifier on critical CO2 (> 1000 ppm) and Nursing Panel on critical SpO2 (< 90%)', () => {
+    it('separates simulated CO2 exhaust & SpO2 emergency app actions from physical ESP32 relays when temperature/humidity are normal', () => {
       const environment = evaluateEnvironment([
         { co2: 1200, temperature: 22.5, humidity: 48 },
       ]);
       const spo2 = evaluateSpO2Window([{ spo2: 87 }]);
-      const actuators = evaluateRoomActuators({ environment, spo2 });
+      const actuators = evaluateRoomActuators({
+        environment,
+        spo2,
+        actuatorTelemetry: { fields: { field1: 0, field2: 0, field3: 0 } },
+      });
 
-      expect(actuators.airConditioner.active).toBe(true);
-      expect(actuators.airConditioner.status).toBe('actuatorActive');
-      expect(actuators.airConditioner.command).toBe('aumentar_exaustao');
-      expect(actuators.airConditioner.source).toBe('rule');
+      // Physical ESP32 relays MUST NOT be forced ON by simulated CO2
+      expect(actuators.airConditioner.active).toBe(false);
+      expect(actuators.airConditioner.source).toBe('standby');
+      expect(actuators.humidifier.active).toBe(false);
+      expect(actuators.humidifier.source).toBe('standby');
+      expect(actuators.ventilation.active).toBe(false);
+      expect(actuators.ventilation.source).toBe('standby');
 
-      expect(actuators.humidifier.active).toBe(true);
-      expect(actuators.humidifier.status).toBe('actuatorActive');
-      expect(actuators.humidifier.command).toBe('umidificar');
+      // Local app-calculated recommendations/alerts are tracked separately
+      expect(actuators.co2ExhaustRecommendation.active).toBe(true);
+      expect(actuators.co2ExhaustRecommendation.status).toBe('critical');
+      expect(actuators.co2ExhaustRecommendation.command).toBe(
+        'aumentar_exaustao'
+      );
+      expect(actuators.co2ExhaustRecommendation.source).toBe('rule');
 
       expect(actuators.nursingCallPanel.active).toBe(true);
       expect(actuators.nursingCallPanel.status).toBe('critical');

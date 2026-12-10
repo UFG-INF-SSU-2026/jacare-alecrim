@@ -128,6 +128,9 @@ export interface RoomActuatorsEvaluation {
   airConditioner: ActuatorState;
   humidifier: ActuatorState;
   ventilation: ActuatorState;
+  /** Local app-calculated CO2 exhaust recommendation (simulated CO2 > 1000 ppm, NOT confirmed by ESP32) */
+  co2ExhaustRecommendation: ActuatorState;
+  /** Local app-calculated Nursing Emergency Call Panel alert (simulated SpO2 < 90%, NOT confirmed by ESP32) */
   nursingCallPanel: ActuatorState;
 }
 
@@ -554,9 +557,11 @@ function resolveActiveAcThresholdC(
 }
 
 /**
- * Computes the operational state of Air Conditioning / Exhaust (ar_condicionado_quarto).
- * Activates on CO2 5-min avg > 1000 ppm, temperature > active ESP32 AC limit (default 28.0 °C,
+ * Evaluates the physical Air Conditioning relay (ar_condicionado_quarto, Canal 3540202 field1)
+ * aligned with `ESP32_Atuadores`: temperature > active ESP32 AC limit (default 28.0 °C,
  * configurable 16.0–32.0 °C via field4/options), or backend actuator telemetry (field1 = 1).
+ * Simulated app CO2 rules are intentionally excluded and evaluated separately in
+ * `evaluateCo2ExhaustAction`.
  */
 export function evaluateAirConditionerActuator(
   environment: EnvironmentEvaluation,
@@ -569,47 +574,32 @@ export function evaluateAirConditionerActuator(
   );
   const telemetryActive = acTelemetry;
 
-  const co2Critical = environment.co2.exhaustTriggered;
   const tempWarm =
     environment.temperature.value !== null &&
     environment.temperature.value > acThresholdC;
-  const ruleActive = co2Critical || tempWarm;
+  const ruleActive = tempWarm;
 
   const hasAnyInput =
-    environment.co2.windowAverage !== null ||
-    environment.temperature.value !== null ||
-    telemetryActive !== null;
+    environment.temperature.value !== null || telemetryActive !== null;
 
   const source = resolveSource(ruleActive, telemetryActive, hasAnyInput);
 
   if (!hasAnyInput) {
     return {
       id: 'ar_condicionado_quarto',
-      label: 'Ar-condicionado / Exaustão',
+      label: 'Ar-condicionado',
       active: false,
       status: 'stale',
       command: 'desligado',
       source: 'stale',
-      reason: 'Sem telemetria ambiental ou do atuador disponível.',
-    };
-  }
-
-  if (co2Critical) {
-    return {
-      id: 'ar_condicionado_quarto',
-      label: 'Ar-condicionado / Exaustão',
-      active: true,
-      status: 'actuatorActive',
-      command: 'aumentar_exaustao',
-      source,
-      reason: `Exaustão acionada: média CO2 (5 min) em ${environment.co2.windowAverage} ppm (> ${CO2_THRESHOLDS.warningMax} ppm).`,
+      reason: 'Sem telemetria de temperatura ou do atuador disponível.',
     };
   }
 
   if (tempWarm) {
     return {
       id: 'ar_condicionado_quarto',
-      label: 'Ar-condicionado / Exaustão',
+      label: 'Ar-condicionado',
       active: true,
       status: 'actuatorActive',
       command: 'resfriar',
@@ -621,7 +611,7 @@ export function evaluateAirConditionerActuator(
   if (telemetryActive === true) {
     return {
       id: 'ar_condicionado_quarto',
-      label: 'Ar-condicionado / Exaustão',
+      label: 'Ar-condicionado',
       active: true,
       status: 'actuatorActive',
       command: 'ligado',
@@ -632,18 +622,19 @@ export function evaluateAirConditionerActuator(
 
   return {
     id: 'ar_condicionado_quarto',
-    label: 'Ar-condicionado / Exaustão',
+    label: 'Ar-condicionado',
     active: false,
     status: 'normal',
     command: 'desligado',
     source: 'standby',
-    reason: 'Em espera — CO2 e temperatura dentro dos limites.',
+    reason: 'Em espera — temperatura dentro do limite operacional.',
   };
 }
 
 /**
- * Computes the operational state of the Ward Humidifier (umidificador_quarto).
- * Activates on humidity < 40%, CO2 5-min avg > 1000 ppm (climate renewal), or backend telemetry (field2 = 1).
+ * Evaluates the physical Ward Humidifier relay (umidificador_quarto, Canal 3540202 field2)
+ * aligned with `ESP32_Atuadores`: humidity < 40.0% or backend telemetry (field2 = 1).
+ * Simulated app CO2 rules are intentionally excluded from physical ESP32 relays.
  */
 export function evaluateHumidifierActuator(
   environment: EnvironmentEvaluation,
@@ -656,13 +647,10 @@ export function evaluateHumidifierActuator(
   const lowHumidity =
     environment.humidity.value !== null &&
     environment.humidity.value < HUMIDITY_THRESHOLDS.humidifierActivationPct;
-  const co2Critical = environment.co2.exhaustTriggered;
-  const ruleActive = lowHumidity || co2Critical;
+  const ruleActive = lowHumidity;
 
   const hasAnyInput =
-    environment.humidity.value !== null ||
-    environment.co2.windowAverage !== null ||
-    telemetryActive !== null;
+    environment.humidity.value !== null || telemetryActive !== null;
 
   const source = resolveSource(ruleActive, telemetryActive, hasAnyInput);
 
@@ -690,18 +678,6 @@ export function evaluateHumidifierActuator(
     };
   }
 
-  if (co2Critical) {
-    return {
-      id: 'umidificador_quarto',
-      label: 'Umidificador',
-      active: true,
-      status: 'actuatorActive',
-      command: 'umidificar',
-      source,
-      reason: `Umidificação compensatória ativa com exaustão de CO2 (${environment.co2.windowAverage} ppm).`,
-    };
-  }
-
   if (telemetryActive === true) {
     return {
       id: 'umidificador_quarto',
@@ -722,6 +698,49 @@ export function evaluateHumidifierActuator(
     command: 'desligado',
     source: 'standby',
     reason: 'Em espera — umidade relativa em faixa confortável.',
+  };
+}
+
+/**
+ * Evaluates the local app-calculated CO2 exhaustion recommendation (`aumentar_exaustao`)
+ * based strictly on the simulated CO2 5-minute sliding window (> 1000 ppm).
+ * This is a local app advisory and is NOT confirmed by physical ESP32 relays.
+ */
+export function evaluateCo2ExhaustAction(
+  environment: EnvironmentEvaluation
+): ActuatorState {
+  if (environment.co2.windowAverage === null) {
+    return {
+      id: 'ar_condicionado_quarto',
+      label: 'Exaustão recomendada (App · CO2 simulado)',
+      active: false,
+      status: 'stale',
+      command: 'standby',
+      source: 'stale',
+      reason: 'Sem amostras simuladas de CO2 na janela de 5 min.',
+    };
+  }
+
+  if (environment.co2.exhaustTriggered) {
+    return {
+      id: 'ar_condicionado_quarto',
+      label: 'Exaustão recomendada (App · CO2 simulado)',
+      active: true,
+      status: 'critical',
+      command: 'aumentar_exaustao',
+      source: 'rule',
+      reason: `Ação calculada no app (não confirmada pelo ESP32): média CO2 (5 min) em ${environment.co2.windowAverage} ppm (> ${CO2_THRESHOLDS.warningMax} ppm).`,
+    };
+  }
+
+  return {
+    id: 'ar_condicionado_quarto',
+    label: 'Exaustão recomendada (App · CO2 simulado)',
+    active: false,
+    status: 'normal',
+    command: 'standby',
+    source: 'standby',
+    reason: 'CO2 simulado dentro do limite (≤ 1000 ppm).',
   };
 }
 
@@ -831,6 +850,7 @@ export function evaluateRoomActuators(params: {
       params.environment,
       params.actuatorTelemetry
     ),
+    co2ExhaustRecommendation: evaluateCo2ExhaustAction(params.environment),
     nursingCallPanel: evaluateNursingCallPanel(params.spo2 ?? defaultSpO2),
   };
 }

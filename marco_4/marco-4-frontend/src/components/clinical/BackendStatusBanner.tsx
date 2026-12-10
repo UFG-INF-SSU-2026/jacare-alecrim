@@ -67,7 +67,7 @@ function connectionStatusMeta(state: BackendConnectionState): {
         status: 'warning',
         label: 'Leitura parcial',
         description:
-          'API ativa sem credenciais de histórico ThingSpeak; exibindo linha de base clínica.',
+          'Falha parcial ao consultar canais ESP32; exibindo última leitura em cache ou estado indisponível.',
       };
     case 'checking':
       return {
@@ -81,7 +81,7 @@ function connectionStatusMeta(state: BackendConnectionState): {
         status: 'stale',
         label: 'Modo local',
         description:
-          'Backend FastAPI indisponível; exibindo linha de base clínica de quarto-204.',
+          'Backend FastAPI indisponível; sensores ESP32 exibem última leitura em cache ou estado indisponível.',
       };
   }
 }

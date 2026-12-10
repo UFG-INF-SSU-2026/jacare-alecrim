@@ -358,13 +358,12 @@ describe('Backend Contract Front-to-Back Integration (http://127.0.0.1:8000)', (
 
       expect(snapshot.roomId).toBe(WARD_ROOM_ID);
       expect(snapshot.patientId).toBe(WARD_PATIENT_ID);
-      expect(snapshot.environment.source).toBe('live-api');
+      expect(snapshot.environment.sensorOrigin).toBe('live');
       expect(VALID_CLINICAL_STATUSES).toContain(snapshot.overallStatus);
-      expect(snapshot.actuators.map((a) => a.id)).toEqual([
+      expect(snapshot.esp32Actuators.map((a) => a.id)).toEqual([
         'ar_condicionado_quarto',
         'umidificador_quarto',
         'ventilacao_quarto',
-        'painel_enfermagem',
       ]);
       expect(typeof snapshot.watermark.isStale).toBe('boolean');
     });

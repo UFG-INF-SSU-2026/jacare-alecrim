@@ -4,11 +4,27 @@ import type { ClinicalStatus } from '@/theme/colors';
 /** Telemetry severity aligned with src/theme/colors.ts ClinicalStatus */
 export type TelemetryStatus = Exclude<ClinicalStatus, 'actuatorActive'>;
 
-export type ActuatorId =
+/**
+ * Explicit data provenance for every telemetry metric and actuator state:
+ * - `live`: freshly confirmed from backend REST/WSS (Canal 3499366 / Canal 3540202)
+ * - `cached`: last valid hardware reading preserved in memory after an API/network failure
+ * - `unavailable`: never received, or backend reported null / "nan" / out-of-range value
+ * - `simulated`: locally generated/evaluated app telemetry (SpO2, Heart Rate, CO2, app alerts)
+ */
+export type TelemetryOrigin = 'live' | 'cached' | 'unavailable' | 'simulated';
+
+/** Provenance subset applicable to real ESP32 hardware channels (3499366 & 3540202) */
+export type HardwareTelemetryOrigin = Exclude<TelemetryOrigin, 'simulated'>;
+
+/** Physical relays published on Canal 3540202 (field1..field3) */
+export type Esp32ActuatorId =
   | 'ar_condicionado_quarto'
   | 'umidificador_quarto'
-  | 'ventilacao_quarto'
-  | 'painel_enfermagem';
+  | 'ventilacao_quarto';
+
+export type ActuatorRelayState = 'on' | 'off' | 'unavailable';
+
+export type ActuatorId = Esp32ActuatorId | 'painel_enfermagem';
 
 export type ActuatorActivationSource =
   | 'rule'

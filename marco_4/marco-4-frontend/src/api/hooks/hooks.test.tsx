@@ -321,4 +321,276 @@ describe('API TanStack Query hooks & auth gating', () => {
     expect(queriesFacade.useAcThresholdStatus).toBe(useAcThresholdStatus);
     expect(queriesFacade.useWardTelemetry).toBe(useWardTelemetry);
   });
+
+  it('useWardTelemetry marks hardware metrics unavailable (null, never fake values) on API failure with no prior readings', async () => {
+    setAuthSession({
+      access_token: 'viewer-token-err',
+      token_type: 'bearer',
+      expires_in: 3600,
+      role: 'viewer',
+      username: 'viewer',
+    });
+
+    const fetchMock = jest.fn().mockImplementation(async (input: Request) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/health')) {
+        return createJsonResponse({ status: 'ok' });
+      }
+      if (url.endsWith('/api/v1/channels')) {
+        return createJsonResponse([
+          { channel_id: SENSOR_CHANNEL_ID, name: 'Sensores', fields: {} },
+          { channel_id: ACTUATOR_CHANNEL_ID, name: 'Atuadores', fields: {} },
+        ]);
+      }
+      if (url.includes('/readings')) {
+        return createJsonResponse({ detail: 'ThingSpeak offline' }, 503);
+      }
+      if (url.endsWith('/api/v1/actuators/ac-threshold')) {
+        return createJsonResponse({ detail: 'Unavailable' }, 503);
+      }
+      return createJsonResponse({ detail: 'Unexpected' }, 500);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const queryClient = createTestQueryClient();
+    const { result, unmount } = await renderHook(() => useWardTelemetry(), {
+      wrapper: createWrapper(queryClient),
+    });
+
+    await waitFor(() =>
+      expect(result.current.connectionState).toBe('degraded')
+    );
+
+    const { snapshot } = result.current;
+    expect(snapshot.environment.sensorOrigin).toBe('unavailable');
+    expect(snapshot.environment.sensorCreatedAt).toBeNull();
+    expect(snapshot.environment.temperatureC).toBeNull();
+    expect(snapshot.environment.humidityPct).toBeNull();
+    expect(snapshot.environment.gasPpm).toBeNull();
+    expect(snapshot.environment.temperature.origin).toBe('unavailable');
+    expect(snapshot.actuatorOrigin).toBe('unavailable');
+    expect(snapshot.actuatorCreatedAt).toBeNull();
+    expect(snapshot.esp32Actuators.every((a) => a.state === 'unavailable')).toBe(
+      true
+    );
+
+    await unmount();
+    queryClient.clear();
+  });
+
+  it('useWardTelemetry preserves last valid sensor & actuator readings as cached with real created_at on subsequent API failure and clears cache on logout', async () => {
+    setAuthSession({
+      access_token: 'operator-token-cache',
+      token_type: 'bearer',
+      expires_in: 3600,
+      role: 'operator',
+      username: 'operator',
+    });
+
+    const sensorTs = '2026-12-10T10:15:30Z';
+    const actuatorTs = '2026-12-10T10:15:35Z';
+    let failReadings = false;
+
+    const fetchMock = jest.fn().mockImplementation(async (input: Request) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/health')) {
+        return createJsonResponse({ status: 'ok' });
+      }
+      if (url.endsWith('/api/v1/channels')) {
+        return createJsonResponse([
+          { channel_id: SENSOR_CHANNEL_ID, name: 'Sensores', fields: {} },
+          { channel_id: ACTUATOR_CHANNEL_ID, name: 'Atuadores', fields: {} },
+        ]);
+      }
+      if (url.includes(`/api/v1/channels/${SENSOR_CHANNEL_ID}/readings`)) {
+        if (failReadings) {
+          return createJsonResponse({ detail: 'Upstream timeout' }, 502);
+        }
+        return createJsonResponse([
+          {
+            channel_id: SENSOR_CHANNEL_ID,
+            entry_id: 501,
+            created_at: sensorTs,
+            fields: { field1: 25.8, field2: 46.0, field3: 180.0 },
+          },
+        ]);
+      }
+      if (url.includes(`/api/v1/channels/${ACTUATOR_CHANNEL_ID}/readings`)) {
+        if (failReadings) {
+          return createJsonResponse({ detail: 'Upstream timeout' }, 502);
+        }
+        return createJsonResponse([
+          {
+            channel_id: ACTUATOR_CHANNEL_ID,
+            entry_id: 601,
+            created_at: actuatorTs,
+            fields: { field1: 1, field2: 0, field3: 1 },
+          },
+        ]);
+      }
+      if (url.endsWith('/api/v1/actuators/ac-threshold')) {
+        return createJsonResponse({
+          status: 'idle',
+          command_id: null,
+          requested_threshold_c: null,
+          applied_threshold_c: 28,
+          device_min_c: 16,
+          device_max_c: 32,
+          sent_at: null,
+          confirmed_at: null,
+          device_entry_id: null,
+        });
+      }
+      return createJsonResponse({ detail: 'Unexpected' }, 500);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const queryClient = createTestQueryClient();
+    const { result, unmount } = await renderHook(
+      () => ({
+        telemetry: useWardTelemetry(),
+        auth: useAuth(),
+      }),
+      { wrapper: createWrapper(queryClient) }
+    );
+
+    // 1. Live fetch succeeds
+    await waitFor(() =>
+      expect(result.current.telemetry.snapshot.environment.sensorOrigin).toBe(
+        'live'
+      )
+    );
+    await waitFor(() =>
+      expect(result.current.telemetry.snapshot.actuatorOrigin).toBe('live')
+    );
+    expect(result.current.telemetry.snapshot.environment.temperatureC).toBe(25.8);
+    expect(result.current.telemetry.snapshot.environment.sensorCreatedAt).toBe(
+      sensorTs
+    );
+    expect(result.current.telemetry.snapshot.esp32Actuators[0].isOn).toBe(true);
+    expect(result.current.telemetry.snapshot.actuatorCreatedAt).toBe(actuatorTs);
+
+    // 2. Subsequent refetch fails -> provenance transitions to 'cached' with exact values & real created_at
+    failReadings = true;
+    await act(async () => {
+      await result.current.telemetry.refreshAll();
+    });
+
+    await waitFor(() =>
+      expect(result.current.telemetry.connectionState).toBe('degraded')
+    );
+    expect(result.current.telemetry.snapshot.environment.sensorOrigin).toBe(
+      'cached'
+    );
+    expect(result.current.telemetry.snapshot.environment.temperatureC).toBe(25.8);
+    expect(result.current.telemetry.snapshot.environment.humidityPct).toBe(46.0);
+    expect(result.current.telemetry.snapshot.environment.gasPpm).toBe(180.0);
+    expect(result.current.telemetry.snapshot.environment.sensorCreatedAt).toBe(
+      sensorTs
+    );
+    expect(result.current.telemetry.snapshot.actuatorOrigin).toBe('cached');
+    expect(result.current.telemetry.snapshot.actuatorCreatedAt).toBe(actuatorTs);
+    expect(result.current.telemetry.snapshot.esp32Actuators[0].origin).toBe(
+      'cached'
+    );
+    expect(result.current.telemetry.snapshot.esp32Actuators[0].isOn).toBe(true);
+
+    // 3. Logout clears in-memory hardware cache back to unavailable
+    await act(() => {
+      result.current.auth.logout();
+    });
+    expect(result.current.telemetry.snapshot.environment.sensorOrigin).toBe(
+      'unavailable'
+    );
+    expect(
+      result.current.telemetry.snapshot.environment.temperatureC
+    ).toBeNull();
+    expect(result.current.telemetry.snapshot.actuatorOrigin).toBe('unavailable');
+
+    await unmount();
+    queryClient.clear();
+  });
+
+  it('useWardTelemetry marks a single live null/nan sensor field as unavailable without inventing fallbacks', async () => {
+    setAuthSession({
+      access_token: 'viewer-token-nan',
+      token_type: 'bearer',
+      expires_in: 3600,
+      role: 'viewer',
+      username: 'viewer',
+    });
+
+    const sensorTs = '2026-12-10T11:00:00Z';
+    const fetchMock = jest.fn().mockImplementation(async (input: Request) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/health')) {
+        return createJsonResponse({ status: 'ok' });
+      }
+      if (url.endsWith('/api/v1/channels')) {
+        return createJsonResponse([
+          { channel_id: SENSOR_CHANNEL_ID, name: 'Sensores', fields: {} },
+          { channel_id: ACTUATOR_CHANNEL_ID, name: 'Atuadores', fields: {} },
+        ]);
+      }
+      if (url.includes(`/api/v1/channels/${SENSOR_CHANNEL_ID}/readings`)) {
+        return createJsonResponse([
+          {
+            channel_id: SENSOR_CHANNEL_ID,
+            entry_id: 701,
+            created_at: sensorTs,
+            fields: { field1: 'nan', field2: 52.0, field3: 145.0 },
+          },
+        ]);
+      }
+      if (url.includes(`/api/v1/channels/${ACTUATOR_CHANNEL_ID}/readings`)) {
+        return createJsonResponse([]);
+      }
+      if (url.endsWith('/api/v1/actuators/ac-threshold')) {
+        return createJsonResponse({
+          status: 'idle',
+          command_id: null,
+          requested_threshold_c: null,
+          applied_threshold_c: 28,
+          device_min_c: 16,
+          device_max_c: 32,
+          sent_at: null,
+          confirmed_at: null,
+          device_entry_id: null,
+        });
+      }
+      return createJsonResponse({ detail: 'Unexpected' }, 500);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const queryClient = createTestQueryClient();
+    const { result, unmount } = await renderHook(() => useWardTelemetry(), {
+      wrapper: createWrapper(queryClient),
+    });
+
+    await waitFor(() =>
+      expect(result.current.snapshot.environment.sensorOrigin).toBe('live')
+    );
+
+    expect(result.current.snapshot.environment.temperature).toEqual({
+      value: null,
+      origin: 'unavailable',
+      createdAt: sensorTs,
+      isNan: true,
+    });
+    expect(result.current.snapshot.environment.humidity).toEqual({
+      value: 52.0,
+      origin: 'live',
+      createdAt: sensorTs,
+      isNan: false,
+    });
+    expect(result.current.snapshot.environment.gas).toEqual({
+      value: 145.0,
+      origin: 'live',
+      createdAt: sensorTs,
+      isNan: false,
+    });
+
+    await unmount();
+    queryClient.clear();
+  });
 });

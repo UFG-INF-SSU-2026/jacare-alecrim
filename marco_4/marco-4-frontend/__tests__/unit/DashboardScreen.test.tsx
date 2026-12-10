@@ -226,11 +226,31 @@ describe('WardDashboardScreen — WardThemeProvider & WardContextBanner integrat
       'WSS ao vivo'
     );
     expect(screen.getByTestId('vital-card-spo2')).toBeTruthy();
+    expect(screen.getByTestId('vital-card-spo2-origin')).toHaveTextContent(
+      'Simulado'
+    );
     expect(screen.getByTestId('vital-card-hr')).toBeTruthy();
+    expect(screen.getByTestId('vital-card-hr-origin')).toHaveTextContent(
+      'Simulado'
+    );
     expect(screen.getByTestId('environment-card')).toBeTruthy();
+    expect(screen.getByTestId('environment-co2-origin')).toHaveTextContent(
+      'Simulado'
+    );
     expect(screen.getByTestId('actuator-status-panel')).toBeTruthy();
+    expect(
+      screen.getByText(
+        'Ações/Alertas calculados no App (não confirmados pelo ESP32)'
+      )
+    ).toBeTruthy();
     expect(screen.getByTestId('spo2-trend-chart')).toBeTruthy();
+    expect(screen.getByTestId('spo2-trend-chart-origin')).toHaveTextContent(
+      'Simulado'
+    );
     expect(screen.getByTestId('co2-trend-chart')).toBeTruthy();
+    expect(screen.getByTestId('co2-trend-chart-origin')).toHaveTextContent(
+      'Simulado'
+    );
     expect(screen.getByTestId('clinical-event-log')).toBeTruthy();
 
     // Root background uses Daylight Clinical palette

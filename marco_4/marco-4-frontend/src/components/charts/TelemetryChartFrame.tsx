@@ -1,7 +1,8 @@
 import React from 'react';
 import { Text, View } from 'react-native';
 
-import { StatusBadge } from '@/components/clinical';
+import { ProvenanceBadge, StatusBadge } from '@/components/clinical';
+import type { TelemetryOrigin } from '@/domain/types';
 import {
   type ClinicalStatus,
   continuousRadius,
@@ -18,6 +19,8 @@ export interface ChartLegendItem {
 export interface TelemetryChartFrameProps {
   title: string;
   subtitle: string;
+  origin?: TelemetryOrigin;
+  originCreatedAt?: string | null;
   status: ClinicalStatus;
   statusLabel: string;
   summaryLabel: string;
@@ -30,6 +33,8 @@ export interface TelemetryChartFrameProps {
 export function TelemetryChartFrame({
   title,
   subtitle,
+  origin,
+  originCreatedAt,
   status,
   statusLabel,
   summaryLabel,
@@ -62,10 +67,20 @@ export function TelemetryChartFrame({
           backgroundColor: hasAlertRail ? statusPalette.bg : colors.surface,
           borderBottomColor: colors.border,
         }}>
-        <View className="flex-1 min-w-[170px] gap-0.5">
-          <Text style={[typography.sectionTitle, { color: colors.textPrimary }]}>
-            {title}
-          </Text>
+        <View className="flex-1 min-w-[170px] gap-1">
+          <View className="flex-row flex-wrap items-center gap-2">
+            <Text style={[typography.sectionTitle, { color: colors.textPrimary }]}>
+              {title}
+            </Text>
+            {origin && (
+              <ProvenanceBadge
+                origin={origin}
+                createdAt={originCreatedAt}
+                compact
+                testID={testID ? `${testID}-origin` : undefined}
+              />
+            )}
+          </View>
           <Text
             className="tabular-nums"
             style={[typography.telemetryMeta, { color: colors.textMuted }]}>

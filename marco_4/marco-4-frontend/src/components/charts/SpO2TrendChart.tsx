@@ -112,6 +112,7 @@ export function SpO2TrendChart({
       testID={testID}
       title="Tendência SpO2 (Janela 30s)"
       subtitle={`${patientId} · LeituraSpO2 · avaliação a cada 10s`}
+      origin="simulated"
       status={series.status}
       statusLabel={spo2StatusLabel(series.status)}
       summaryLabel="Média 30s"

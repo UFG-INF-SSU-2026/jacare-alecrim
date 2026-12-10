@@ -121,6 +121,7 @@ export function CO2TrendChart({
       testID={testID}
       title="Tendência CO2 (Janela 5 min)"
       subtitle={`${roomId} · LeituraQualidadeAr · avaliação a cada 1 min`}
+      origin="simulated"
       status={series.status}
       statusLabel={co2StatusLabel(series.status)}
       summaryLabel="Média 5 min"

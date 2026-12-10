@@ -3,7 +3,9 @@ import { useCallback, useMemo, useState } from 'react';
 import {
   type CO2TrendSeriesResult,
   type ClinicalEventFeedResult,
+  ESP32_SENSOR_LIMITS,
   ESP32_TIMINGS,
+  type HardwareTelemetryOrigin,
   type SpO2TrendSeriesResult,
   type WardDashboardSnapshot,
   buildCO2TrendSeries,
@@ -12,6 +14,7 @@ import {
   buildSpO2TrendSeries,
   buildWardDashboardSnapshot,
   countNanFieldsInReadings,
+  parseBinaryActuatorState,
 } from '@/domain';
 
 import { useAuthSession } from '../authSession';
@@ -21,6 +24,8 @@ import {
   type AcThresholdStatus,
   type Channel,
   type HealthStatusResponse,
+  type Reading,
+  parseFiniteFieldNumber,
 } from '../types';
 import type { WebSocketConnectionState } from '../wsClient';
 
@@ -56,21 +61,69 @@ export interface UseWardTelemetryResult {
   refreshAll: () => Promise<void>;
 }
 
+function hasValidSensorReading(
+  readings: readonly Reading[] | undefined
+): readings is Reading[] {
+  if (!readings || readings.length === 0) return false;
+  return readings.some((reading) => {
+    if (reading.channel_id !== SENSOR_CHANNEL_ID) return false;
+    const t = parseFiniteFieldNumber(reading.fields.field1);
+    const h = parseFiniteFieldNumber(reading.fields.field2);
+    const g = parseFiniteFieldNumber(reading.fields.field3);
+    const validT =
+      t !== null &&
+      t >= ESP32_SENSOR_LIMITS.temperatureC.min &&
+      t <= ESP32_SENSOR_LIMITS.temperatureC.max;
+    const validH =
+      h !== null &&
+      h >= ESP32_SENSOR_LIMITS.humidityPct.min &&
+      h <= ESP32_SENSOR_LIMITS.humidityPct.max;
+    const validG =
+      g !== null &&
+      g >= ESP32_SENSOR_LIMITS.gasPpm.min &&
+      g <= ESP32_SENSOR_LIMITS.gasPpm.max;
+    return validT || validH || validG;
+  });
+}
+
+function hasValidActuatorReading(
+  readings: readonly Reading[] | undefined
+): readings is Reading[] {
+  if (!readings || readings.length === 0) return false;
+  return readings.some((reading) => {
+    if (reading.channel_id !== ACTUATOR_CHANNEL_ID) return false;
+    return (
+      parseBinaryActuatorState(reading.fields.field1) !== null ||
+      parseBinaryActuatorState(reading.fields.field2) !== null ||
+      parseBinaryActuatorState(reading.fields.field3) !== null
+    );
+  });
+}
+
 /**
  * Aggregates live FastAPI health (public), authenticated channel metadata,
  * sensor/actuator readings, AC threshold status, and real-time WSS stream
  * from `src/api/hooks` into unified clinical dashboard & trend models via `src/domain`.
+ * Preserves an in-memory last-valid cache per hardware channel (`cached` with real `created_at`)
+ * when the API fails after prior readings, and surfaces `unavailable` (never fake numbers)
+ * when no valid reading has been received.
  */
 export function useWardTelemetry(): UseWardTelemetryResult {
   const [scenario, setScenario] = useState<ClinicalScenario>('baseline');
   const [clockAnchorMs, setClockAnchorMs] = useState<number>(() => Date.now());
+  const [cachedSensorReadings, setCachedSensorReadings] = useState<Reading[]>(
+    []
+  );
+  const [cachedActuatorReadings, setCachedActuatorReadings] = useState<
+    Reading[]
+  >([]);
   const { session, isAuthenticated, authPromptReason } = useAuthSession();
 
   const healthQuery = useHealthStatus({
     retry: false,
     refetchInterval: ESP32_TIMINGS.minPublishIntervalMs * 2,
   });
-  const isHealthOk = healthQuery.data?.status === 'ok';
+  const isHealthOk = healthQuery.data?.status === 'ok' && !healthQuery.isError;
   const canFetchProtected = isHealthOk && isAuthenticated;
 
   const channelsQuery = useChannels({
@@ -104,6 +157,35 @@ export function useWardTelemetry(): UseWardTelemetryResult {
     accessToken: session?.accessToken ?? null,
   });
 
+  // Adjust in-memory last-valid hardware cache during render (React-idiomatic, avoids effect cascades)
+  if (!isAuthenticated) {
+    if (cachedSensorReadings.length > 0) {
+      setCachedSensorReadings([]);
+    }
+    if (cachedActuatorReadings.length > 0) {
+      setCachedActuatorReadings([]);
+    }
+  } else {
+    if (
+      canFetchProtected &&
+      sensorReadingsQuery.isSuccess &&
+      !sensorReadingsQuery.isError &&
+      hasValidSensorReading(sensorReadingsQuery.data) &&
+      sensorReadingsQuery.data !== cachedSensorReadings
+    ) {
+      setCachedSensorReadings(sensorReadingsQuery.data);
+    }
+    if (
+      canFetchProtected &&
+      actuatorReadingsQuery.isSuccess &&
+      !actuatorReadingsQuery.isError &&
+      hasValidActuatorReading(actuatorReadingsQuery.data) &&
+      actuatorReadingsQuery.data !== cachedActuatorReadings
+    ) {
+      setCachedActuatorReadings(actuatorReadingsQuery.data);
+    }
+  }
+
   const connectionState: BackendConnectionState = useMemo(() => {
     if (healthQuery.isPending) {
       return 'checking';
@@ -129,7 +211,7 @@ export function useWardTelemetry(): UseWardTelemetryResult {
 
   const errorMessage = useMemo(() => {
     if (healthQuery.isError) {
-      return 'Backend FastAPI inacessível em EXPO_PUBLIC_API_URL. Exibindo telemetria clínica base.';
+      return 'Backend FastAPI inacessível em EXPO_PUBLIC_API_URL. Sensores ESP32 exibem última leitura em cache ou estado indisponível.';
     }
     if (isHealthOk && !isAuthenticated) {
       return (
@@ -138,7 +220,7 @@ export function useWardTelemetry(): UseWardTelemetryResult {
       );
     }
     if (sensorReadingsQuery.isError || actuatorReadingsQuery.isError) {
-      return 'API conectada, mas sem chaves ThingSpeak para leitura histórica dos canais. Exibindo linha de base clínica.';
+      return 'Falha ao consultar canais ESP32 (3499366 / 3540202). Preservando última leitura válida em cache quando disponível.';
     }
     return null;
   }, [
@@ -151,8 +233,61 @@ export function useWardTelemetry(): UseWardTelemetryResult {
   ]);
 
   const { snapshot, spo2Series, co2Series, eventFeed } = useMemo(() => {
-    const sensorReadings = sensorReadingsQuery.data ?? [];
-    const actuatorReadings = actuatorReadingsQuery.data ?? [];
+    const isSensorLiveSuccess =
+      canFetchProtected &&
+      sensorReadingsQuery.isSuccess &&
+      !sensorReadingsQuery.isError;
+    const isActuatorLiveSuccess =
+      canFetchProtected &&
+      actuatorReadingsQuery.isSuccess &&
+      !actuatorReadingsQuery.isError;
+
+    let effectiveSensorReadings: Reading[] = [];
+    let sensorOrigin: HardwareTelemetryOrigin = 'unavailable';
+
+    if (isAuthenticated) {
+      if (isSensorLiveSuccess && sensorReadingsQuery.data) {
+        effectiveSensorReadings = sensorReadingsQuery.data;
+        sensorOrigin = sensorReadingsQuery.data.some(
+          (r) => r.channel_id === SENSOR_CHANNEL_ID
+        )
+          ? 'live'
+          : 'unavailable';
+      } else {
+        const fallbackSensors = hasValidSensorReading(sensorReadingsQuery.data)
+          ? sensorReadingsQuery.data
+          : cachedSensorReadings;
+        if (fallbackSensors.length > 0) {
+          effectiveSensorReadings = fallbackSensors;
+          sensorOrigin = 'cached';
+        }
+      }
+    }
+
+    let effectiveActuatorReadings: Reading[] = [];
+    let actuatorOrigin: HardwareTelemetryOrigin = 'unavailable';
+
+    if (isAuthenticated) {
+      if (isActuatorLiveSuccess && actuatorReadingsQuery.data) {
+        effectiveActuatorReadings = actuatorReadingsQuery.data;
+        actuatorOrigin = actuatorReadingsQuery.data.some(
+          (r) => r.channel_id === ACTUATOR_CHANNEL_ID
+        )
+          ? 'live'
+          : 'unavailable';
+      } else {
+        const fallbackActuators = hasValidActuatorReading(
+          actuatorReadingsQuery.data
+        )
+          ? actuatorReadingsQuery.data
+          : cachedActuatorReadings;
+        if (fallbackActuators.length > 0) {
+          effectiveActuatorReadings = fallbackActuators;
+          actuatorOrigin = 'cached';
+        }
+      }
+    }
+
     const streams = buildClinicalTrendStreams(clockAnchorMs, scenario);
 
     const spo2Trend = buildSpO2TrendSeries(streams.spo2Samples, {
@@ -163,8 +298,10 @@ export function useWardTelemetry(): UseWardTelemetryResult {
     });
 
     const dashboardSnapshot = buildWardDashboardSnapshot({
-      sensorReadings,
-      actuatorReadings,
+      sensorReadings: effectiveSensorReadings,
+      actuatorReadings: effectiveActuatorReadings,
+      sensorOrigin,
+      actuatorOrigin,
       spo2Samples: streams.spo2Samples.map((s) => ({
         seq_id: s.seq_id ?? 'spo2',
         tempoEvento: String(s.timestamp),
@@ -179,7 +316,7 @@ export function useWardTelemetry(): UseWardTelemetryResult {
       nowMs: clockAnchorMs,
     });
 
-    const nanFieldCount = countNanFieldsInReadings(sensorReadings);
+    const nanFieldCount = countNanFieldsInReadings(effectiveSensorReadings);
     const feed = buildClinicalEventFeed({
       spo2Series: spo2Trend,
       co2Series: co2Trend,
@@ -194,8 +331,16 @@ export function useWardTelemetry(): UseWardTelemetryResult {
       eventFeed: feed,
     };
   }, [
+    isAuthenticated,
+    canFetchProtected,
+    sensorReadingsQuery.isSuccess,
+    sensorReadingsQuery.isError,
     sensorReadingsQuery.data,
+    actuatorReadingsQuery.isSuccess,
+    actuatorReadingsQuery.isError,
     actuatorReadingsQuery.data,
+    cachedSensorReadings,
+    cachedActuatorReadings,
     clockAnchorMs,
     scenario,
   ]);
