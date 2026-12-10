@@ -2,6 +2,7 @@ import React from 'react';
 import { Pressable, Text, View } from 'react-native';
 
 import type { BackendConnectionState } from '@/api/hooks';
+import type { WebSocketConnectionState } from '@/api/wsClient';
 import {
   type WardTicket,
   type WatermarkStatus,
@@ -19,6 +20,7 @@ import { StatusBadge } from './StatusBadge';
 
 export interface BackendStatusBannerProps {
   connectionState: BackendConnectionState;
+  wsConnectionState?: WebSocketConnectionState;
   channelCount: number;
   watermark: WatermarkStatus;
   duplicateSeqIdCount: number;
@@ -27,6 +29,25 @@ export interface BackendStatusBannerProps {
   isRefreshing?: boolean;
   onRetry?: () => void;
   testID?: string;
+}
+
+function wsStatusMeta(state: WebSocketConnectionState): {
+  status: ClinicalStatus;
+  label: string;
+} {
+  switch (state) {
+    case 'connected':
+      return { status: 'normal', label: 'WSS ao vivo' };
+    case 'connecting':
+      return { status: 'stale', label: 'WSS conectando' };
+    case 'reconnecting':
+      return { status: 'warning', label: 'WSS reconectando' };
+    case 'auth_rejected':
+      return { status: 'critical', label: 'WSS recusado (1008)' };
+    case 'disconnected':
+    default:
+      return { status: 'stale', label: 'WSS inativo' };
+  }
 }
 
 function connectionStatusMeta(state: BackendConnectionState): {
@@ -67,6 +88,7 @@ function connectionStatusMeta(state: BackendConnectionState): {
 
 export function BackendStatusBanner({
   connectionState,
+  wsConnectionState,
   channelCount,
   watermark,
   duplicateSeqIdCount,
@@ -78,6 +100,7 @@ export function BackendStatusBanner({
 }: BackendStatusBannerProps) {
   const { colors, shadows } = useClinicalTheme();
   const meta = connectionStatusMeta(connectionState);
+  const wsMeta = wsConnectionState ? wsStatusMeta(wsConnectionState) : null;
   const criticalTickets = activeTickets.filter(
     (ticket) => ticket.severity === 'critical'
   );
@@ -181,6 +204,13 @@ export function BackendStatusBanner({
               label={meta.label}
               testID="backend-connection-badge"
             />
+            {wsMeta && (
+              <StatusBadge
+                status={wsMeta.status}
+                label={wsMeta.label}
+                testID="ws-connection-badge"
+              />
+            )}
             <Text
               className="tabular-nums"
               style={[typography.telemetryMeta, { color: colors.textSecondary }]}>

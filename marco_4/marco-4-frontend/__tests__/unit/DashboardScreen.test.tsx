@@ -16,6 +16,11 @@ import React from 'react';
 import { Platform, StyleSheet } from 'react-native';
 
 import {
+  AuthProvider,
+  resetAuthSessionStore,
+  setAuthSession,
+} from '@/api/auth';
+import {
   type ClinicalScenario,
   type UseWardTelemetryResult,
   useWardTelemetry,
@@ -136,11 +141,14 @@ function buildMockTelemetry(
     scenario,
     setScenario,
     connectionState: 'online',
+    wsConnectionState: 'connected',
+    isAuthenticated: true,
     channels: [
       { channel_id: 3499366, name: 'Sensores', fields: {} },
       { channel_id: 3540202, name: 'Atuadores', fields: {} },
     ],
     health: { status: 'ok' },
+    acThreshold: undefined,
     errorMessage: null,
     isLoading: false,
     isRefetching: false,
@@ -155,9 +163,11 @@ function renderDashboard(
   >
 ) {
   return render(
-    <WardThemeProvider {...providerProps}>
-      <WardDashboardScreen />
-    </WardThemeProvider>
+    <AuthProvider>
+      <WardThemeProvider {...providerProps}>
+        <WardDashboardScreen />
+      </WardThemeProvider>
+    </AuthProvider>
   );
 }
 
@@ -167,6 +177,14 @@ describe('WardDashboardScreen — WardThemeProvider & WardContextBanner integrat
   beforeEach(() => {
     jest.useFakeTimers();
     jest.clearAllMocks();
+    resetAuthSessionStore();
+    setAuthSession({
+      access_token: 'test-dashboard-jwt',
+      token_type: 'bearer',
+      expires_in: 3600,
+      role: 'viewer',
+      username: 'viewer',
+    });
     lightListener = null;
     accelerometerListener = null;
     Object.defineProperty(Platform, 'OS', {
@@ -179,6 +197,7 @@ describe('WardDashboardScreen — WardThemeProvider & WardContextBanner integrat
   });
 
   afterEach(() => {
+    resetAuthSessionStore();
     jest.clearAllTimers();
     jest.useRealTimers();
   });
@@ -202,6 +221,10 @@ describe('WardDashboardScreen — WardThemeProvider & WardContextBanner integrat
     expect(screen.getByTestId('web-sensor-simulator-bar')).toBeTruthy();
 
     // Core clinical cards & charts are rendered
+    expect(screen.getByTestId('auth-session-bar')).toBeTruthy();
+    expect(screen.getByTestId('ws-connection-badge')).toHaveTextContent(
+      'WSS ao vivo'
+    );
     expect(screen.getByTestId('vital-card-spo2')).toBeTruthy();
     expect(screen.getByTestId('vital-card-hr')).toBeTruthy();
     expect(screen.getByTestId('environment-card')).toBeTruthy();
@@ -338,6 +361,27 @@ describe('WardDashboardScreen — WardThemeProvider & WardContextBanner integrat
     expect(screen.queryByTestId('sleep-disturbance-banner')).toBeNull();
     expect(mockedHaptics.impactAsync).toHaveBeenCalledWith(
       Haptics.ImpactFeedbackStyle.Medium
+    );
+
+    await unmount();
+  });
+
+  it('shows the JWT login prompt on WardDashboardScreen when unauthenticated', async () => {
+    resetAuthSessionStore();
+    mockedUseWardTelemetry.mockReturnValue({
+      ...buildMockTelemetry('baseline'),
+      isAuthenticated: false,
+      wsConnectionState: 'disconnected',
+      channels: [],
+    });
+
+    const { unmount } = await renderDashboard({ initialLux: 280 });
+
+    expect(screen.getByTestId('auth-login-panel')).toBeTruthy();
+    expect(screen.getByTestId('auth-username-input')).toBeTruthy();
+    expect(screen.getByTestId('auth-password-input')).toBeTruthy();
+    expect(screen.getByTestId('ws-connection-badge')).toHaveTextContent(
+      'WSS inativo'
     );
 
     await unmount();

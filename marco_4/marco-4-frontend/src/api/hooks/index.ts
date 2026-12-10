@@ -7,6 +7,11 @@ export {
   readingsQueryKey,
 } from './queryKeys';
 export {
+  fetchAcThresholdStatus,
+  useAcThresholdStatus,
+  type UseAcThresholdStatusOptions,
+} from './useAcThreshold';
+export {
   fetchChannels,
   useChannels,
   type UseChannelsOptions,
@@ -24,6 +29,11 @@ export {
   type UseLatestChannelReadingOptions,
   type UseLatestReadingsOptions,
 } from './useLatestReadings';
+export {
+  useReadingsWebSocket,
+  type UseReadingsWebSocketOptions,
+  type UseReadingsWebSocketResult,
+} from './useReadingsWebSocket';
 export {
   useWardTelemetry,
   type BackendConnectionState,

@@ -7,6 +7,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useMemo, useState } from 'react';
 import { View } from 'react-native';
 
+import { AuthProvider } from '@/api/auth';
 import { AnimatedSplashOverlay } from '@/components/animated-icon';
 import AppTabs from '@/components/app-tabs';
 import { WardThemeProvider, useWardTheme } from '@/theme';
@@ -48,9 +49,11 @@ export default function TabLayout() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <WardThemeProvider>
-        <NavigationThemeBridge />
-      </WardThemeProvider>
+      <AuthProvider>
+        <WardThemeProvider>
+          <NavigationThemeBridge />
+        </WardThemeProvider>
+      </AuthProvider>
     </QueryClientProvider>
   );
 }

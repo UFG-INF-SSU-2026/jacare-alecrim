@@ -17,6 +17,7 @@ import {
 } from '@/components/charts';
 import {
   ActuatorStatusPanel,
+  AuthSessionPanel,
   BackendStatusBanner,
   EnvironmentCard,
   StatusBadge,
@@ -88,6 +89,7 @@ export default function WardDashboardScreen() {
     scenario,
     setScenario,
     connectionState,
+    wsConnectionState,
     channels,
     errorMessage,
     isRefetching,
@@ -225,6 +227,9 @@ export default function WardDashboardScreen() {
             </View>
           </View>
 
+          {/* Auth (JWT HS256) & RBAC Role-Switch Panel */}
+          <AuthSessionPanel />
+
           {/* Slice 3: Bedside Circadian Context, Live Lux & Web Simulator Bar */}
           <WardContextBanner
             sensor={sensor}
@@ -234,6 +239,7 @@ export default function WardDashboardScreen() {
           {/* Backend Health, Watermark & Critical Emergency Strip */}
           <BackendStatusBanner
             connectionState={connectionState}
+            wsConnectionState={wsConnectionState}
             channelCount={channels.length}
             watermark={snapshot.watermark}
             duplicateSeqIdCount={snapshot.duplicateSeqIdCount}

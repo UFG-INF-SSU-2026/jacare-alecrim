@@ -3,6 +3,10 @@ export {
   type ActuatorStatusPanelProps,
 } from './ActuatorStatusPanel';
 export {
+  AuthSessionPanel,
+  type AuthSessionPanelProps,
+} from './AuthSessionPanel';
+export {
   BackendStatusBanner,
   type BackendStatusBannerProps,
 } from './BackendStatusBanner';

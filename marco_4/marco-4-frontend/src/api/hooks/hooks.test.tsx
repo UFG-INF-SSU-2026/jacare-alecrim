@@ -1,13 +1,21 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { renderHook, waitFor } from '@testing-library/react-native';
+import { act, renderHook, waitFor } from '@testing-library/react-native';
 import type { PropsWithChildren } from 'react';
 
 import {
+  AuthProvider,
+  resetAuthSessionStore,
+  setAuthSession,
+  useAuth,
+} from '@/api/auth';
+import {
+  AC_THRESHOLD_QUERY_KEY,
   CHANNELS_QUERY_KEY,
   HEALTH_QUERY_KEY,
   latestReadingQueryKey,
   queryKeys,
   readingsQueryKey,
+  useAcThresholdStatus,
   useChannels,
   useHealthStatus,
   useLatestChannelReading,
@@ -15,10 +23,10 @@ import {
   useWardTelemetry,
 } from '@/api/hooks';
 import * as queriesFacade from '@/api/queries';
-import { SENSOR_CHANNEL_ID } from '@/api/types';
+import { ACTUATOR_CHANNEL_ID, SENSOR_CHANNEL_ID } from '@/api/types';
 
-function createWrapper() {
-  const queryClient = new QueryClient({
+function createTestQueryClient() {
+  return new QueryClient({
     defaultOptions: {
       queries: {
         retry: false,
@@ -26,10 +34,14 @@ function createWrapper() {
       },
     },
   });
+}
 
+function createWrapper(queryClient: QueryClient = createTestQueryClient()) {
   return function Wrapper({ children }: PropsWithChildren) {
     return (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>{children}</AuthProvider>
+      </QueryClientProvider>
     );
   };
 }
@@ -45,41 +57,89 @@ function createJsonResponse(body: unknown, status = 200): Response {
   } as unknown as Response;
 }
 
-describe('API TanStack Query hooks', () => {
+function getCallUrl(fetchMock: jest.Mock, idx = 0): string {
+  const firstArg = fetchMock.mock.calls[idx][0];
+  return String(firstArg instanceof Request ? firstArg.url : firstArg);
+}
+
+describe('API TanStack Query hooks & auth gating', () => {
   const originalEnv = process.env.EXPO_PUBLIC_API_URL;
   const originalFetch = globalThis.fetch;
+  const originalWebSocket = globalThis.WebSocket;
 
   beforeEach(() => {
-    process.env.EXPO_PUBLIC_API_URL = 'http://192.168.1.50:8000';
+    resetAuthSessionStore();
+    process.env.EXPO_PUBLIC_API_URL = 'https://192.168.1.50:8443';
+    // Disable live global WebSocket during REST hook tests unless explicitly mocked
+    Object.defineProperty(globalThis, 'WebSocket', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
   });
 
   afterEach(() => {
+    resetAuthSessionStore();
     process.env.EXPO_PUBLIC_API_URL = originalEnv;
     globalThis.fetch = originalFetch;
+    Object.defineProperty(globalThis, 'WebSocket', {
+      value: originalWebSocket,
+      configurable: true,
+      writable: true,
+    });
     jest.restoreAllMocks();
   });
 
-  it('useHealthStatus calls GET /health using EXPO_PUBLIC_API_URL', async () => {
-    const fetchMock = jest.fn().mockResolvedValue(createJsonResponse({ status: 'ok' }));
+  it('useHealthStatus calls public GET /health even when unauthenticated', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValue(createJsonResponse({ status: 'ok' }));
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-    const { result } = await renderHook(
+    const { result, unmount } = await renderHook(
       () => useHealthStatus({ refetchInterval: false }),
       { wrapper: createWrapper() }
     );
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(result.current.data).toEqual({ status: 'ok' });
-
-    const requestedUrl = String(
-      fetchMock.mock.calls[0][0] instanceof Request
-        ? fetchMock.mock.calls[0][0].url
-        : fetchMock.mock.calls[0][0]
-    );
-    expect(requestedUrl).toBe('http://192.168.1.50:8000/health');
+    expect(getCallUrl(fetchMock, 0)).toBe('https://192.168.1.50:8443/health');
+    await unmount();
   });
 
-  it('useChannels calls GET /api/v1/channels and returns typed channel list', async () => {
+  it('keeps useChannels, useLatestReadings, and useAcThresholdStatus disabled while unauthenticated', async () => {
+    const fetchMock = jest.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const queryClient = createTestQueryClient();
+    const wrapper = createWrapper(queryClient);
+
+    const channelsHook = await renderHook(() => useChannels(), { wrapper });
+    const readingsHook = await renderHook(
+      () => useLatestReadings(SENSOR_CHANNEL_ID, { limit: 25 }),
+      { wrapper }
+    );
+    const acHook = await renderHook(() => useAcThresholdStatus(), { wrapper });
+
+    expect(channelsHook.result.current.fetchStatus).toBe('idle');
+    expect(readingsHook.result.current.fetchStatus).toBe('idle');
+    expect(acHook.result.current.fetchStatus).toBe('idle');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await channelsHook.unmount();
+    await readingsHook.unmount();
+    await acHook.unmount();
+  });
+
+  it('useChannels, useLatestReadings, and useAcThresholdStatus execute with Bearer token once authenticated', async () => {
+    setAuthSession({
+      access_token: 'viewer-token-123',
+      token_type: 'bearer',
+      expires_in: 3600,
+      role: 'viewer',
+      username: 'viewer',
+    });
+
     const channelsPayload = [
       {
         channel_id: SENSOR_CHANNEL_ID,
@@ -89,25 +149,6 @@ describe('API TanStack Query hooks', () => {
         },
       },
     ];
-    const fetchMock = jest.fn().mockResolvedValue(createJsonResponse(channelsPayload));
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-
-    const { result } = await renderHook(() => useChannels(), {
-      wrapper: createWrapper(),
-    });
-
-    await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(result.current.data).toEqual(channelsPayload);
-
-    const requestedUrl = String(
-      fetchMock.mock.calls[0][0] instanceof Request
-        ? fetchMock.mock.calls[0][0].url
-        : fetchMock.mock.calls[0][0]
-    );
-    expect(requestedUrl).toBe('http://192.168.1.50:8000/api/v1/channels');
-  });
-
-  it('useLatestReadings calls GET /api/v1/channels/{channel_id}/readings with query params', async () => {
     const readingsPayload = [
       {
         channel_id: SENSOR_CHANNEL_ID,
@@ -116,35 +157,155 @@ describe('API TanStack Query hooks', () => {
         fields: { field1: 22.4, field2: 51, field3: 18 },
       },
     ];
-    const fetchMock = jest.fn().mockResolvedValue(createJsonResponse(readingsPayload));
+    const acPayload = {
+      status: 'applied',
+      command_id: 401,
+      requested_threshold_c: 24.5,
+      applied_threshold_c: 24.5,
+      device_min_c: 16.0,
+      device_max_c: 32.0,
+      sent_at: '2026-12-09T00:05:00Z',
+      confirmed_at: '2026-12-09T00:05:08Z',
+      device_entry_id: 77,
+    };
+
+    const fetchMock = jest.fn().mockImplementation(async (input: Request) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.endsWith('/api/v1/channels')) {
+        return createJsonResponse(channelsPayload);
+      }
+      if (url.includes(`/api/v1/channels/${SENSOR_CHANNEL_ID}/readings`)) {
+        return createJsonResponse(readingsPayload);
+      }
+      if (url.endsWith('/api/v1/actuators/ac-threshold')) {
+        return createJsonResponse(acPayload);
+      }
+      return createJsonResponse({ detail: 'Not found' }, 404);
+    });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
-    const { result } = await renderHook(
+    const wrapper = createWrapper();
+    const channelsHook = await renderHook(() => useChannels(), { wrapper });
+    const readingsHook = await renderHook(
       () =>
         useLatestReadings(
           SENSOR_CHANNEL_ID,
           { limit: 25 },
           { refetchInterval: false }
         ),
-      { wrapper: createWrapper() }
+      { wrapper }
+    );
+    const acHook = await renderHook(
+      () => useAcThresholdStatus({ refetchInterval: false }),
+      { wrapper }
     );
 
-    await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(result.current.data).toEqual(readingsPayload);
+    await waitFor(() => expect(channelsHook.result.current.isSuccess).toBe(true));
+    await waitFor(() => expect(readingsHook.result.current.isSuccess).toBe(true));
+    await waitFor(() => expect(acHook.result.current.isSuccess).toBe(true));
 
-    const requestedUrl = String(
-      fetchMock.mock.calls[0][0] instanceof Request
-        ? fetchMock.mock.calls[0][0].url
-        : fetchMock.mock.calls[0][0]
+    expect(channelsHook.result.current.data).toEqual(channelsPayload);
+    expect(readingsHook.result.current.data).toEqual(readingsPayload);
+    expect(acHook.result.current.data).toEqual(acPayload);
+
+    for (const [req] of fetchMock.mock.calls) {
+      expect((req as Request).headers.get('Authorization')).toBe(
+        'Bearer viewer-token-123'
+      );
+    }
+
+    await channelsHook.unmount();
+    await readingsHook.unmount();
+    await acHook.unmount();
+  });
+
+  it('useWardTelemetry calls only /health while unauthenticated and enables all protected queries once authenticated', async () => {
+    const requestedUrls: string[] = [];
+    const fetchMock = jest.fn().mockImplementation(async (input: Request) => {
+      const url = input instanceof Request ? input.url : String(input);
+      requestedUrls.push(url);
+      if (url.endsWith('/health')) {
+        return createJsonResponse({ status: 'ok' });
+      }
+      if (url.endsWith('/api/v1/channels')) {
+        return createJsonResponse([
+          { channel_id: SENSOR_CHANNEL_ID, name: 'Sensores', fields: {} },
+          { channel_id: ACTUATOR_CHANNEL_ID, name: 'Atuadores', fields: {} },
+        ]);
+      }
+      if (url.includes('/readings')) {
+        return createJsonResponse([]);
+      }
+      if (url.endsWith('/api/v1/actuators/ac-threshold')) {
+        return createJsonResponse({
+          status: 'idle',
+          command_id: null,
+          requested_threshold_c: null,
+          applied_threshold_c: 28,
+          device_min_c: 16,
+          device_max_c: 32,
+          sent_at: null,
+          confirmed_at: null,
+          device_entry_id: null,
+        });
+      }
+      return createJsonResponse({ detail: 'Unexpected' }, 500);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const queryClient = createTestQueryClient();
+    const { result, unmount } = await renderHook(
+      () => ({
+        telemetry: useWardTelemetry(),
+        auth: useAuth(),
+      }),
+      { wrapper: createWrapper(queryClient) }
     );
-    expect(requestedUrl).toBe(
-      `http://192.168.1.50:8000/api/v1/channels/${SENSOR_CHANNEL_ID}/readings?limit=25`
+
+    await waitFor(() =>
+      expect(result.current.telemetry.health).toEqual({ status: 'ok' })
     );
+    expect(result.current.telemetry.isAuthenticated).toBe(false);
+    // Only public /health should have been requested — zero 401 spam!
+    expect(requestedUrls).toEqual(['https://192.168.1.50:8443/health']);
+
+    // Now authenticate and verify protected queries fire
+    await act(() => {
+      setAuthSession({
+        access_token: 'op-jwt',
+        token_type: 'bearer',
+        expires_in: 3600,
+        role: 'operator',
+        username: 'operator',
+      });
+    });
+
+    await waitFor(() =>
+      expect(result.current.telemetry.channels).toHaveLength(2)
+    );
+    await waitFor(() =>
+      expect(result.current.telemetry.acThreshold?.applied_threshold_c).toBe(28)
+    );
+
+    // Logout removes protected caches while preserving public /health cache
+    await act(() => {
+      result.current.auth.logout();
+    });
+
+    expect(queryClient.getQueryData(HEALTH_QUERY_KEY)).toEqual({
+      status: 'ok',
+    });
+    expect(queryClient.getQueryData(CHANNELS_QUERY_KEY)).toBeUndefined();
+    expect(queryClient.getQueryData(AC_THRESHOLD_QUERY_KEY)).toBeUndefined();
+
+    await unmount();
+    queryClient.clear();
   });
 
   it('exposes a single canonical queryKeys registry and re-exports identical hook references from src/api/queries.ts', () => {
     expect(queryKeys.health).toBe(HEALTH_QUERY_KEY);
     expect(queryKeys.channels).toBe(CHANNELS_QUERY_KEY);
+    expect(queryKeys.acThreshold).toBe(AC_THRESHOLD_QUERY_KEY);
     expect(queryKeys.readings(SENSOR_CHANNEL_ID, { limit: 10 })).toEqual(
       readingsQueryKey(SENSOR_CHANNEL_ID, { limit: 10 })
     );
@@ -157,6 +318,7 @@ describe('API TanStack Query hooks', () => {
     expect(queriesFacade.useChannels).toBe(useChannels);
     expect(queriesFacade.useLatestReadings).toBe(useLatestReadings);
     expect(queriesFacade.useLatestChannelReading).toBe(useLatestChannelReading);
+    expect(queriesFacade.useAcThresholdStatus).toBe(useAcThresholdStatus);
     expect(queriesFacade.useWardTelemetry).toBe(useWardTelemetry);
   });
 });

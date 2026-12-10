@@ -1,26 +1,68 @@
+const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const path = require('node:path');
 const { getDefaultConfig } = require('expo/metro-config');
 const { withNativeWind } = require('nativewind/metro');
 
 const API_PROXY_PREFIX = '/api-proxy';
+const DEFAULT_PROXY_TARGET_BASE = 'https://localhost:8443';
+const DEFAULT_TLS_CA_RELATIVE_PATH = '../certs/cert.pem';
 
 function getProxyTargetBase() {
-  const configured = (process.env.EXPO_PUBLIC_API_URL || 'http://localhost:8000').trim();
+  const configured = (
+    process.env.EXPO_PUBLIC_API_URL || DEFAULT_PROXY_TARGET_BASE
+  ).trim();
   return configured.replace(/\/+$/, '');
+}
+
+function resolveBackendTlsCaPath() {
+  const configured = (process.env.BACKEND_TLS_CA_FILE || '').trim();
+  if (configured.length > 0) {
+    return path.isAbsolute(configured)
+      ? configured
+      : path.resolve(__dirname, configured);
+  }
+  return path.resolve(__dirname, DEFAULT_TLS_CA_RELATIVE_PATH);
+}
+
+let cachedTlsCaPath = null;
+let cachedHttpsAgent = undefined;
+
+function getBackendHttpsAgent() {
+  const caPath = resolveBackendTlsCaPath();
+  if (cachedTlsCaPath === caPath && cachedHttpsAgent !== undefined) {
+    return cachedHttpsAgent;
+  }
+
+  if (!fs.existsSync(caPath)) {
+    cachedTlsCaPath = caPath;
+    cachedHttpsAgent = undefined;
+    return undefined;
+  }
+
+  cachedTlsCaPath = caPath;
+  cachedHttpsAgent = new https.Agent({
+    ca: fs.readFileSync(caPath),
+  });
+  return cachedHttpsAgent;
 }
 
 function createBackendProxyMiddleware(nextMiddleware) {
   return (req, res, next) => {
     const reqUrl = req.url || '';
-    if (!reqUrl.startsWith(`${API_PROXY_PREFIX}/`) && reqUrl !== API_PROXY_PREFIX) {
+    if (
+      !reqUrl.startsWith(`${API_PROXY_PREFIX}/`) &&
+      reqUrl !== API_PROXY_PREFIX
+    ) {
       return nextMiddleware(req, res, next);
     }
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': req.headers.origin || '*',
-        'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+        'Access-Control-Allow-Methods':
+          'GET, POST, PUT, PATCH, DELETE, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type, Authorization',
       });
       res.end();
@@ -37,7 +79,9 @@ function createBackendProxyMiddleware(nextMiddleware) {
       return;
     }
 
-    const transport = targetUrl.protocol === 'https:' ? https : http;
+    const isHttps = targetUrl.protocol === 'https:';
+    const transport = isHttps ? https : http;
+    const httpsAgent = isHttps ? getBackendHttpsAgent() : undefined;
     const proxyReq = transport.request(
       targetUrl,
       {
@@ -46,6 +90,7 @@ function createBackendProxyMiddleware(nextMiddleware) {
           ...req.headers,
           host: targetUrl.host,
         },
+        ...(httpsAgent ? { agent: httpsAgent } : {}),
       },
       (proxyRes) => {
         const headers = { ...proxyRes.headers };
