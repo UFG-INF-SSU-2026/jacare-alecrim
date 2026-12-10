@@ -1,7 +1,7 @@
 import React from 'react';
 import { Pressable, Text, View } from 'react-native';
 
-import type { BackendConnectionState } from '@/api/queries';
+import type { BackendConnectionState } from '@/api/hooks';
 import {
   type WardTicket,
   type WatermarkStatus,

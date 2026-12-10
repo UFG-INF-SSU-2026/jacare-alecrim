@@ -1,6 +1,6 @@
 import type { FieldValue, Reading } from '@/api/types';
 
-import { classifyCO2, CO2_THRESHOLDS } from './environmentEvaluator';
+import { classifyCO2 } from './environmentEvaluator';
 import {
   countOutOfOrderArrivals,
   deduplicateBySeqId,
@@ -8,17 +8,21 @@ import {
   type StreamEvent,
 } from './streamQuality';
 import {
+  CLINICAL_ENVIRONMENT_THRESHOLDS,
+  CLINICAL_VITAL_THRESHOLDS,
+} from './thresholds';
+import {
   parseNumericValue,
   roundToTwoDecimals,
   type TelemetryStatus,
 } from './types';
-import { classifySpO2, SPO2_THRESHOLDS } from './vitalsEvaluator';
+import { classifySpO2 } from './vitalsEvaluator';
 
-export const SPO2_SLIDING_WINDOW_MS = SPO2_THRESHOLDS.windowMs; // 30_000 ms (30 seconds)
-export const SPO2_EMERGENCY_THRESHOLD_PCT = SPO2_THRESHOLDS.warningMin; // < 90%
+export const SPO2_SLIDING_WINDOW_MS = CLINICAL_VITAL_THRESHOLDS.spo2.windowMs; // 30_000 ms (30 seconds)
+export const SPO2_EMERGENCY_THRESHOLD_PCT = CLINICAL_VITAL_THRESHOLDS.spo2.warningMin; // < 90%
 
-export const CO2_SLIDING_WINDOW_MS = CO2_THRESHOLDS.windowMs; // 300_000 ms (5 minutes)
-export const CO2_EXHAUST_THRESHOLD_PPM = CO2_THRESHOLDS.warningMax; // > 1000 ppm
+export const CO2_SLIDING_WINDOW_MS = CLINICAL_ENVIRONMENT_THRESHOLDS.co2.windowMs; // 300_000 ms (5 minutes)
+export const CO2_EXHAUST_THRESHOLD_PPM = CLINICAL_ENVIRONMENT_THRESHOLDS.co2.warningMax; // > 1000 ppm
 
 export type SlidingWindowAction = 'acionar_emergencia' | 'aumentar_exaustao';
 export type SlidingWindowActuator = 'painel_enfermagem' | 'ar_condicionado_quarto';
@@ -101,8 +105,8 @@ function extractSpO2(event: SpO2StreamEvent): number | null {
   const parsed = parseNumericValue(raw);
   if (
     parsed === null ||
-    parsed < SPO2_THRESHOLDS.minValid ||
-    parsed > SPO2_THRESHOLDS.maxValid
+    parsed < CLINICAL_VITAL_THRESHOLDS.spo2.minValid ||
+    parsed > CLINICAL_VITAL_THRESHOLDS.spo2.maxValid
   ) {
     return null;
   }
@@ -113,7 +117,7 @@ function extractCO2(event: CO2StreamEvent): number | null {
   const raw =
     event.co2 ?? event.co2Ppm ?? event.value ?? event.fields?.co2 ?? event.fields?.CO2;
   const parsed = parseNumericValue(raw);
-  if (parsed === null || parsed < CO2_THRESHOLDS.minValid) {
+  if (parsed === null || parsed < CLINICAL_ENVIRONMENT_THRESHOLDS.co2.minValid) {
     return null;
   }
   return parsed;

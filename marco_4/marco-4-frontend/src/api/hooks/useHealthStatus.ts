@@ -3,7 +3,9 @@ import { useQuery, type UseQueryOptions, type UseQueryResult } from '@tanstack/r
 import { ApiError, createApiClient } from '../client';
 import type { HealthStatusResponse } from '../types';
 
-export const HEALTH_QUERY_KEY = ['health'] as const;
+import { HEALTH_QUERY_KEY } from './queryKeys';
+
+export { HEALTH_QUERY_KEY };
 
 export async function fetchHealthStatus(signal?: AbortSignal): Promise<HealthStatusResponse> {
   const client = createApiClient();

@@ -1,22 +1,40 @@
 import {
+  AC_THRESHOLD_PROTOCOL_LIMITS,
+  CLINICAL_ENVIRONMENT_THRESHOLDS,
+  CLINICAL_THRESHOLDS,
+  CLINICAL_VITAL_THRESHOLDS,
+  ESP32_ACTUATOR_THRESHOLDS,
+  ESP32_CHANNELS,
+  ESP32_SENSOR_LIMITS,
+  ESP32_TIMINGS,
+  THRESHOLD_DIVERGENCE_NOTES,
+  buildCO2TrendSeries,
+  buildSpO2TrendSeries,
   classifyCO2,
+  classifyCo2Status,
   classifyGasIndex,
+  classifyHeartRate,
+  classifyHeartRateStatus,
   classifyHumidity,
+  classifySpO2,
+  classifySpO2Status,
   classifyTemperature,
+  computeCO2SlidingWindow,
+  computeCo2Window,
+  computeSpO2SlidingWindow,
+  computeSpO2Window,
+  deduplicateBySeqId,
   evaluateAirConditionerActuator,
   evaluateCO2Window,
   evaluateEnvironment,
   evaluateHumidifierActuator,
-  evaluateRoomActuators,
-} from '@/domain/environmentEvaluator';
-import { deduplicateBySeqId, parseNumericValue } from '@/domain/types';
-import {
-  classifyHeartRate,
-  classifySpO2,
   evaluateNursingCallPanel,
+  evaluateRoomActuators,
   evaluateSpO2Window,
+  evaluateVentilationActuator,
   evaluateVitals,
-} from '@/domain/vitalsEvaluator';
+  parseNumericValue,
+} from '@/domain';
 
 describe('Domain parsing & deduplication helpers', () => {
   it('safely parses valid numeric values and rejects null/undefined/NaN/booleans', () => {
@@ -234,7 +252,7 @@ describe('environmentEvaluator — CO2, Room Climate & Actuators', () => {
   });
 
   describe('Temperature, Humidity, and Gas/Odor boundary values', () => {
-    it('classifies temperature boundaries accurately', () => {
+    it('classifies temperature boundaries accurately and enforces DHT22 physical limits [-40, 80] °C', () => {
       expect(classifyTemperature(20)).toBe('normal');
       expect(classifyTemperature(24)).toBe('normal');
       expect(classifyTemperature(19.9)).toBe('warning');
@@ -243,11 +261,15 @@ describe('environmentEvaluator — CO2, Room Climate & Actuators', () => {
       expect(classifyTemperature(27)).toBe('warning');
       expect(classifyTemperature(17.9)).toBe('critical');
       expect(classifyTemperature(27.1)).toBe('critical');
+      expect(classifyTemperature(-40)).toBe('critical');
+      expect(classifyTemperature(80)).toBe('critical');
+      expect(classifyTemperature(-40.1)).toBe('stale');
+      expect(classifyTemperature(80.1)).toBe('stale');
       expect(classifyTemperature('nan')).toBe('stale');
       expect(classifyTemperature(null)).toBe('stale');
     });
 
-    it('classifies humidity boundaries accurately', () => {
+    it('classifies humidity boundaries accurately and enforces DHT22 physical limits [0, 100] %', () => {
       expect(classifyHumidity(40)).toBe('normal');
       expect(classifyHumidity(60)).toBe('normal');
       expect(classifyHumidity(39.9)).toBe('warning');
@@ -261,13 +283,16 @@ describe('environmentEvaluator — CO2, Room Climate & Actuators', () => {
       expect(classifyHumidity(undefined)).toBe('stale');
     });
 
-    it('classifies gas/odor index boundaries accurately', () => {
-      expect(classifyGasIndex(0)).toBe('normal');
-      expect(classifyGasIndex(200)).toBe('normal');
-      expect(classifyGasIndex(201)).toBe('warning');
-      expect(classifyGasIndex(400)).toBe('warning');
-      expect(classifyGasIndex(401)).toBe('critical');
+    it('classifies MQ-2 flammable gas boundaries aligned with ESP32_Atuadores (> 2000 PPM) and validity [0.1, 100000] PPM', () => {
+      expect(classifyGasIndex(0.1)).toBe('normal');
+      expect(classifyGasIndex(400)).toBe('normal');
+      expect(classifyGasIndex(400.1)).toBe('warning');
+      expect(classifyGasIndex(2000)).toBe('warning');
+      expect(classifyGasIndex(2000.1)).toBe('critical');
+      expect(classifyGasIndex(100_000)).toBe('critical');
+      expect(classifyGasIndex(0)).toBe('stale');
       expect(classifyGasIndex(-5)).toBe('stale');
+      expect(classifyGasIndex(100_000.1)).toBe('stale');
       expect(classifyGasIndex(null)).toBe('stale');
     });
   });
@@ -405,26 +430,48 @@ describe('environmentEvaluator — CO2, Room Climate & Actuators', () => {
       expect(actuators.nursingCallPanel.command).toBe('acionar_emergencia');
     });
 
-    it('activates AC on warm temperature (> 24°C) and Humidifier on dry air (< 40%)', () => {
-      const environment = evaluateEnvironment([
-        { co2: 650, temperature: 25.5, humidity: 34 },
+    it('activates AC on temperature > 28.0°C (ESP32 default), respects configurable field4/option limit (16–32°C), Humidifier on < 40%, and Ventilation on > 2000 PPM', () => {
+      const belowDefaultLimit = evaluateEnvironment([
+        { co2: 650, temperature: 25.5, humidity: 34, gasIndex: 1800 },
       ]);
 
-      const ac = evaluateAirConditionerActuator(environment);
-      const hum = evaluateHumidifierActuator(environment);
+      // At 25.5°C, default ESP32 AC limit (28.0°C) stays standby
+      const acDefault = evaluateAirConditionerActuator(belowDefaultLimit);
+      expect(acDefault.active).toBe(false);
+      expect(acDefault.source).toBe('standby');
 
-      expect(ac.active).toBe(true);
-      expect(ac.command).toBe('resfriar');
-      expect(ac.source).toBe('rule');
+      // When ESP32 field4 (or option) configures AC limit to 24.0°C, 25.5°C activates AC
+      const acConfigured = evaluateAirConditionerActuator(belowDefaultLimit, {
+        fields: { field1: 0, field4: 24.0 },
+      });
+      expect(acConfigured.active).toBe(true);
+      expect(acConfigured.command).toBe('resfriar');
+      expect(acConfigured.source).toBe('rule');
+
+      // Above default 28.0°C activates AC without override
+      const aboveDefault = evaluateEnvironment([
+        { co2: 650, temperature: 28.5, humidity: 34, gasIndex: 2100 },
+      ]);
+      const acHot = evaluateAirConditionerActuator(aboveDefault);
+      const hum = evaluateHumidifierActuator(aboveDefault);
+      const vent = evaluateVentilationActuator(aboveDefault);
+
+      expect(acHot.active).toBe(true);
+      expect(acHot.command).toBe('resfriar');
+      expect(acHot.source).toBe('rule');
 
       expect(hum.active).toBe(true);
       expect(hum.command).toBe('umidificar');
       expect(hum.source).toBe('rule');
+
+      expect(vent.active).toBe(true);
+      expect(vent.command).toBe('ventilar');
+      expect(vent.source).toBe('rule');
     });
 
     it('reflects live backend Channel 3540202 actuator telemetry states (0/1)', () => {
       const environment = evaluateEnvironment([
-        { co2: 600, temperature: 22.0, humidity: 50 },
+        { co2: 600, temperature: 22.0, humidity: 50, gasIndex: 120 },
       ]);
 
       const ac = evaluateAirConditionerActuator(environment, {
@@ -432,6 +479,9 @@ describe('environmentEvaluator — CO2, Room Climate & Actuators', () => {
       });
       const hum = evaluateHumidifierActuator(environment, {
         fields: { field1: 0, field2: 1, field3: 0 },
+      });
+      const vent = evaluateVentilationActuator(environment, {
+        fields: { field1: 0, field2: 0, field3: 1 },
       });
 
       expect(ac.active).toBe(true);
@@ -441,6 +491,111 @@ describe('environmentEvaluator — CO2, Room Climate & Actuators', () => {
       expect(hum.active).toBe(true);
       expect(hum.source).toBe('telemetry');
       expect(hum.command).toBe('ligado');
+
+      expect(vent.active).toBe(true);
+      expect(vent.source).toBe('telemetry');
+      expect(vent.command).toBe('ligado');
     });
+  });
+});
+
+describe('thresholds.ts — Wokwi firmware alignment & unified evaluator consistency', () => {
+  it('matches ESP32_Sensores, ESP32_Atuadores, and backend/src/constants.py limits verbatim', () => {
+    expect(ESP32_CHANNELS).toEqual({
+      sensorChannelId: 3499366,
+      actuatorChannelId: 3540202,
+    });
+
+    expect(ESP32_SENSOR_LIMITS).toEqual({
+      temperatureC: { min: -40.0, max: 80.0 },
+      humidityPct: { min: 0.0, max: 100.0 },
+      gasPpm: { min: 0.1, max: 100_000.0 },
+      slidingWindowSize: 5,
+    });
+
+    expect(ESP32_ACTUATOR_THRESHOLDS).toEqual({
+      acDefaultThresholdC: 28.0,
+      acDeviceMinC: 16.0,
+      acDeviceMaxC: 32.0,
+      humidifierActivationBelowPct: 40.0,
+      ventilationGasActivationAbovePpm: 2000.0,
+    });
+
+    expect(AC_THRESHOLD_PROTOCOL_LIMITS).toEqual({
+      minC: -40.0,
+      maxC: 80.0,
+    });
+
+    expect(ESP32_TIMINGS).toEqual({
+      minPublishIntervalMs: 15_000,
+      talkBackPollIntervalMs: 5_000,
+      sensorCycleMs: 16_000,
+    });
+
+    // Clinical thresholds remain synchronized with single source of truth
+    expect(CLINICAL_THRESHOLDS.spo2CriticalBelow).toBe(
+      CLINICAL_VITAL_THRESHOLDS.spo2.warningMin
+    );
+    expect(CLINICAL_THRESHOLDS.spo2NormalMin).toBe(
+      CLINICAL_VITAL_THRESHOLDS.spo2.normalMin
+    );
+    expect(CLINICAL_THRESHOLDS.co2WarningAbove).toBe(
+      CLINICAL_ENVIRONMENT_THRESHOLDS.co2.normalMax
+    );
+    expect(CLINICAL_THRESHOLDS.co2CriticalAbove).toBe(
+      CLINICAL_ENVIRONMENT_THRESHOLDS.co2.warningMax
+    );
+    expect(THRESHOLD_DIVERGENCE_NOTES.acTemperature).toContain('28.0 °C');
+    expect(THRESHOLD_DIVERGENCE_NOTES.flammableGas).toContain('2000.0 PPM');
+  });
+
+  it('produces identical classifications across clinicalTelemetry, vitalsEvaluator, environmentEvaluator, slidingWindow, and trendSeries', () => {
+    const baseMs = Date.parse('2026-12-10T12:00:00Z');
+    const spo2Samples = [
+      { seq_id: 's1', tempoEvento: new Date(baseMs - 20_000).toISOString(), spo2: 89, heartRate: 121 },
+      { seq_id: 's2', tempoEvento: new Date(baseMs - 10_000).toISOString(), spo2: 88, heartRate: 115 },
+      { seq_id: 's3', tempoEvento: new Date(baseMs).toISOString(), spo2: 89, heartRate: 72 },
+    ];
+    const co2Samples = [
+      { seq_id: 'c1', tempoEvento: new Date(baseMs - 120_000).toISOString(), co2Ppm: 1020 },
+      { seq_id: 'c2', tempoEvento: new Date(baseMs).toISOString(), co2Ppm: 1080 },
+    ];
+
+    // SpO2 consistency across all 4 domain entry points
+    const spo2Telemetry = computeSpO2Window(spo2Samples);
+    const spo2Eval = evaluateSpO2Window(spo2Samples);
+    const spo2Sliding = computeSpO2SlidingWindow(spo2Samples);
+    const spo2Trend = buildSpO2TrendSeries(spo2Samples, { nowMs: baseMs });
+
+    expect(spo2Telemetry.status).toBe(spo2Eval.status);
+    expect(spo2Telemetry.status).toBe(spo2Sliding.status);
+    expect(spo2Telemetry.status).toBe(spo2Trend.status);
+    expect(spo2Telemetry.windowAverage).toBe(spo2Eval.windowAverage);
+    expect(spo2Telemetry.windowAverage).toBe(spo2Sliding.latestAverage);
+    expect(spo2Telemetry.windowAverage).toBe(spo2Trend.latestWindowAverage);
+
+    // CO2 consistency across all 4 domain entry points
+    const co2Telemetry = computeCo2Window(co2Samples);
+    const co2Eval = evaluateCO2Window(co2Samples);
+    const co2Sliding = computeCO2SlidingWindow(co2Samples);
+    const co2Trend = buildCO2TrendSeries(co2Samples, { nowMs: baseMs });
+
+    expect(co2Telemetry.status).toBe(co2Eval.status);
+    expect(co2Telemetry.status).toBe(co2Sliding.status);
+    expect(co2Telemetry.status).toBe(co2Trend.status);
+    expect(co2Telemetry.windowAverage).toBe(Math.round(co2Eval.windowAverage!));
+    expect(co2Telemetry.windowAverage).toBe(Math.round(co2Sliding.latestAverage!));
+    expect(co2Telemetry.windowAverage).toBe(co2Trend.latestWindowAverage);
+
+    // Scalar classifiers delegate identically
+    for (const spo2 of [85, 89.9, 90, 94.9, 95, 100]) {
+      expect(classifySpO2Status(spo2, spo2)).toBe(classifySpO2(spo2));
+    }
+    for (const bpm of [45, 50, 60, 100, 101, 120, 125]) {
+      expect(classifyHeartRateStatus(bpm)).toBe(classifyHeartRate(bpm));
+    }
+    for (const co2 of [400, 800, 801, 1000, 1001, 1400]) {
+      expect(classifyCo2Status(co2, co2)).toBe(classifyCO2(co2));
+    }
   });
 });

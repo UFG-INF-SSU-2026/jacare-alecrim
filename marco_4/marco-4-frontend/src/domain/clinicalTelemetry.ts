@@ -7,24 +7,42 @@ import {
 } from '@/api/types';
 import type { ClinicalStatus } from '@/theme';
 
+import { classifyCO2, evaluateCO2Window } from './environmentEvaluator';
+import { checkWatermarkFreshness, deduplicateBySeqId } from './streamQuality';
+import {
+  CLINICAL_ENVIRONMENT_THRESHOLDS,
+  CLINICAL_VITAL_THRESHOLDS,
+  WATERMARK_THRESHOLDS,
+} from './thresholds';
+import type { ActuatorId, DeduplicationResult } from './types';
+import {
+  classifyHeartRate,
+  classifySpO2,
+  evaluateSpO2Window,
+} from './vitalsEvaluator';
+
 export const WARD_ROOM_ID = 'quarto-204';
 export const WARD_PATIENT_ID = 'paciente-leito-A';
 
+/**
+ * Convenience aggregate view of clinical thresholds derived directly from
+ * `src/domain/thresholds.ts` (zero duplicated threshold literals).
+ */
 export const CLINICAL_THRESHOLDS = {
   /** SpO2 30-second sliding-window critical threshold (%) */
-  spo2CriticalBelow: 90,
+  spo2CriticalBelow: CLINICAL_VITAL_THRESHOLDS.spo2.warningMin,
   /** SpO2 normal lower bound (%) — Warning is 90..94% */
-  spo2NormalMin: 95,
+  spo2NormalMin: CLINICAL_VITAL_THRESHOLDS.spo2.normalMin,
   /** SpO2 sliding window duration (ms) */
-  spo2WindowMs: 30_000,
+  spo2WindowMs: CLINICAL_VITAL_THRESHOLDS.spo2.windowMs,
   /** CO2 warning advisory threshold (ppm) — Warning is 801..1000 ppm */
-  co2WarningAbove: 800,
+  co2WarningAbove: CLINICAL_ENVIRONMENT_THRESHOLDS.co2.normalMax,
   /** CO2 5-minute sliding-window critical threshold (ppm) */
-  co2CriticalAbove: 1000,
+  co2CriticalAbove: CLINICAL_ENVIRONMENT_THRESHOLDS.co2.warningMax,
   /** CO2 sliding window duration (ms) */
-  co2WindowMs: 5 * 60_000,
+  co2WindowMs: CLINICAL_ENVIRONMENT_THRESHOLDS.co2.windowMs,
   /** Default event-time watermark tolerance (ms) before flagging stale telemetry */
-  watermarkToleranceMs: 2 * 60_000,
+  watermarkToleranceMs: WATERMARK_THRESHOLDS.dashboardToleranceMs,
 } as const;
 
 export interface SequencedEvent {
@@ -44,10 +62,8 @@ export interface AirQualitySample extends SequencedEvent {
   gasPpm?: number | null;
 }
 
-export interface DeduplicationResult<T extends SequencedEvent> {
-  items: T[];
-  duplicateCount: number;
-}
+export type SequencedDeduplicationResult<T extends SequencedEvent> =
+  DeduplicationResult<T>;
 
 export interface SlidingWindowEvaluation {
   latestValue: number | null;
@@ -73,11 +89,7 @@ export interface RoomEnvironmentSnapshot {
   source: 'live-api' | 'clinical-baseline';
 }
 
-export type ActuatorKey =
-  | 'ar_condicionado_quarto'
-  | 'umidificador_quarto'
-  | 'ventilacao_quarto'
-  | 'painel_enfermagem';
+export type ActuatorKey = ActuatorId;
 
 export interface ActuatorStateItem {
   id: ActuatorKey;
@@ -113,55 +125,50 @@ export interface WardDashboardSnapshot {
 }
 
 /**
- * Deduplicates incoming telemetry events by `seq_id`, preserving chronological Event-Time order.
+ * Deduplicates incoming telemetry events by `seq_id` via the canonical
+ * `deduplicateBySeqId` helper in `streamQuality.ts`, preserving chronological Event-Time order.
  */
 export function deduplicateReadingsBySeqId<T extends SequencedEvent>(
   events: readonly T[]
 ): DeduplicationResult<T> {
-  const seen = new Set<string>();
-  const unique: T[] = [];
-  let duplicateCount = 0;
-
-  for (const event of events) {
-    const key = String(event.seq_id);
-    if (seen.has(key)) {
-      duplicateCount += 1;
-      continue;
-    }
-    seen.add(key);
-    unique.push(event);
-  }
-
-  unique.sort(
+  const deduped = deduplicateBySeqId(events);
+  const items = [...deduped.items].sort(
     (a, b) => Date.parse(a.tempoEvento) - Date.parse(b.tempoEvento)
   );
 
-  return { items: unique, duplicateCount };
+  return { items, duplicateCount: deduped.duplicateCount };
 }
 
 /**
- * Evaluates event-time staleness against the configured watermark tolerance.
+ * Evaluates event-time staleness against the configured watermark tolerance
+ * by delegating to the canonical `checkWatermarkFreshness` helper in `streamQuality.ts`.
  */
 export function evaluateWatermarkStaleness(
   latestEventTime: string | null,
   nowMs: number = Date.now(),
-  toleranceMs: number = CLINICAL_THRESHOLDS.watermarkToleranceMs
+  toleranceMs: number = WATERMARK_THRESHOLDS.dashboardToleranceMs
 ): WatermarkStatus {
   if (!latestEventTime) {
     return { isStale: true, latestEventTime: null, ageSeconds: null };
   }
-  const eventMs = Date.parse(latestEventTime);
-  if (!Number.isFinite(eventMs)) {
-    return { isStale: true, latestEventTime, ageSeconds: null };
-  }
-  const deltaMs = Math.max(0, nowMs - eventMs);
+
+  const freshness = checkWatermarkFreshness(
+    [{ tempoEvento: latestEventTime }],
+    nowMs,
+    toleranceMs
+  );
+
   return {
-    isStale: deltaMs > toleranceMs,
+    isStale: freshness.isStale,
     latestEventTime,
-    ageSeconds: Math.round(deltaMs / 1000),
+    ageSeconds:
+      freshness.lagMs !== null ? Math.round(freshness.lagMs / 1000) : null,
   };
 }
 
+/**
+ * Classifies SpO2 status for dashboard display by delegating to canonical `classifySpO2`.
+ */
 export function classifySpO2Status(
   value: number | null,
   windowAvg: number | null,
@@ -170,19 +177,23 @@ export function classifySpO2Status(
   if (isStale || value === null) {
     return 'stale';
   }
-  const effective = windowAvg ?? value;
-  if (effective < CLINICAL_THRESHOLDS.spo2CriticalBelow) {
+  const avgStatus = classifySpO2(windowAvg ?? value);
+  const rawStatus = classifySpO2(value);
+  if (avgStatus === 'stale' || rawStatus === 'stale') {
+    return 'stale';
+  }
+  if (avgStatus === 'critical') {
     return 'critical';
   }
-  if (
-    value < CLINICAL_THRESHOLDS.spo2NormalMin ||
-    effective < CLINICAL_THRESHOLDS.spo2NormalMin
-  ) {
+  if (avgStatus === 'warning' || rawStatus !== 'normal') {
     return 'warning';
   }
   return 'normal';
 }
 
+/**
+ * Classifies CO2 status for dashboard display by delegating to canonical `classifyCO2`.
+ */
 export function classifyCo2Status(
   value: number | null,
   windowAvg: number | null,
@@ -191,44 +202,45 @@ export function classifyCo2Status(
   if (isStale || value === null) {
     return 'stale';
   }
-  const effective = windowAvg ?? value;
-  if (effective > CLINICAL_THRESHOLDS.co2CriticalAbove) {
-    return 'critical';
-  }
-  if (
-    value > CLINICAL_THRESHOLDS.co2WarningAbove ||
-    effective > CLINICAL_THRESHOLDS.co2WarningAbove
-  ) {
-    return 'warning';
-  }
-  return 'normal';
-}
-
-export function classifyHeartRateStatus(
-  bpm: number | null,
-  isStale = false
-): ClinicalStatus {
-  if (isStale || bpm === null) {
+  const avgStatus = classifyCO2(windowAvg ?? value);
+  const rawStatus = classifyCO2(value);
+  if (avgStatus === 'stale' || rawStatus === 'stale') {
     return 'stale';
   }
-  if (bpm < 50 || bpm > 120) {
+  if (avgStatus === 'critical') {
     return 'critical';
   }
-  if (bpm < 60 || bpm > 100) {
+  if (avgStatus === 'warning' || rawStatus !== 'normal') {
     return 'warning';
   }
   return 'normal';
 }
 
 /**
- * Computes the 30-second Event-Time sliding-window average for SpO2 readings.
+ * Classifies Heart Rate status by delegating directly to canonical `classifyHeartRate`.
+ */
+export function classifyHeartRateStatus(
+  bpm: number | null,
+  isStale = false
+): ClinicalStatus {
+  if (isStale) {
+    return 'stale';
+  }
+  return classifyHeartRate(bpm);
+}
+
+/**
+ * Computes the 30-second Event-Time sliding-window average for SpO2 readings
+ * by delegating to canonical `evaluateSpO2Window` in `vitalsEvaluator.ts`.
  * Critical trigger: 30s average < 90% -> `acionar_emergencia`.
  */
 export function computeSpO2Window(
   samples: readonly SpO2Sample[],
   isStale = false
 ): SlidingWindowEvaluation {
-  if (samples.length === 0) {
+  const evaluated = evaluateSpO2Window(samples);
+
+  if (evaluated.windowSampleCount === 0 || evaluated.latestSpo2 === null) {
     return {
       latestValue: null,
       windowAverage: null,
@@ -239,48 +251,37 @@ export function computeSpO2Window(
     };
   }
 
-  const ordered = [...samples].sort(
-    (a, b) => Date.parse(a.tempoEvento) - Date.parse(b.tempoEvento)
-  );
-  const latest = ordered[ordered.length - 1];
-  const latestMs = Date.parse(latest.tempoEvento);
-  const windowStartMs = latestMs - CLINICAL_THRESHOLDS.spo2WindowMs;
-
-  const inWindow = ordered.filter((sample) => {
-    const t = Date.parse(sample.tempoEvento);
-    return Number.isFinite(t) && t >= windowStartMs && t <= latestMs;
-  });
-
-  const avg =
-    inWindow.length > 0
-      ? Number(
-          (
-            inWindow.reduce((sum, item) => sum + item.spo2, 0) / inWindow.length
-          ).toFixed(1)
-        )
-      : latest.spo2;
-
-  const status = classifySpO2Status(latest.spo2, avg, isStale);
+  const status: ClinicalStatus = isStale
+    ? 'stale'
+    : evaluated.status === 'critical'
+      ? 'critical'
+      : classifySpO2Status(evaluated.latestSpo2, evaluated.windowAverage, false);
 
   return {
-    latestValue: latest.spo2,
-    windowAverage: avg,
-    sampleCount: inWindow.length,
-    latestEventTime: latest.tempoEvento,
+    latestValue: evaluated.latestSpo2,
+    windowAverage: evaluated.windowAverage,
+    sampleCount: evaluated.windowSampleCount,
+    latestEventTime:
+      evaluated.latestTimestampMs !== null
+        ? new Date(evaluated.latestTimestampMs).toISOString()
+        : null,
     status,
     triggerAction: status === 'critical' ? 'acionar_emergencia' : null,
   };
 }
 
 /**
- * Computes the 5-minute Event-Time sliding-window average for CO2 readings.
+ * Computes the 5-minute Event-Time sliding-window average for CO2 readings
+ * by delegating to canonical `evaluateCO2Window` in `environmentEvaluator.ts`.
  * Critical trigger: 5m average > 1000 ppm -> `aumentar_exaustao`.
  */
 export function computeCo2Window(
   samples: readonly AirQualitySample[],
   isStale = false
 ): SlidingWindowEvaluation {
-  if (samples.length === 0) {
+  const evaluated = evaluateCO2Window(samples);
+
+  if (evaluated.windowSampleCount === 0 || evaluated.latestCo2 === null) {
     return {
       latestValue: null,
       windowAverage: null,
@@ -291,32 +292,21 @@ export function computeCo2Window(
     };
   }
 
-  const ordered = [...samples].sort(
-    (a, b) => Date.parse(a.tempoEvento) - Date.parse(b.tempoEvento)
-  );
-  const latest = ordered[ordered.length - 1];
-  const latestMs = Date.parse(latest.tempoEvento);
-  const windowStartMs = latestMs - CLINICAL_THRESHOLDS.co2WindowMs;
-
-  const inWindow = ordered.filter((sample) => {
-    const t = Date.parse(sample.tempoEvento);
-    return Number.isFinite(t) && t >= windowStartMs && t <= latestMs;
-  });
-
-  const avg =
-    inWindow.length > 0
-      ? Math.round(
-          inWindow.reduce((sum, item) => sum + item.co2Ppm, 0) / inWindow.length
-        )
-      : Math.round(latest.co2Ppm);
-
-  const status = classifyCo2Status(latest.co2Ppm, avg, isStale);
+  const status: ClinicalStatus = isStale
+    ? 'stale'
+    : evaluated.status === 'critical'
+      ? 'critical'
+      : classifyCo2Status(evaluated.latestCo2, evaluated.windowAverage, false);
 
   return {
-    latestValue: Math.round(latest.co2Ppm),
-    windowAverage: avg,
-    sampleCount: inWindow.length,
-    latestEventTime: latest.tempoEvento,
+    latestValue: Math.round(evaluated.latestCo2),
+    windowAverage:
+      evaluated.windowAverage !== null ? Math.round(evaluated.windowAverage) : null,
+    sampleCount: evaluated.windowSampleCount,
+    latestEventTime:
+      evaluated.latestTimestampMs !== null
+        ? new Date(evaluated.latestTimestampMs).toISOString()
+        : null,
     status,
     triggerAction: status === 'critical' ? 'aumentar_exaustao' : null,
   };

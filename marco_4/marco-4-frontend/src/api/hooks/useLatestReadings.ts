@@ -7,13 +7,9 @@ import {
   type ReadingsQueryParams,
 } from '../types';
 
-export function readingsQueryKey(channelId: number, params?: ReadingsQueryParams) {
-  return ['channels', channelId, 'readings', params ?? {}] as const;
-}
+import { latestReadingQueryKey, readingsQueryKey } from './queryKeys';
 
-export function latestReadingQueryKey(channelId: number) {
-  return ['channels', channelId, 'latest'] as const;
-}
+export { latestReadingQueryKey, readingsQueryKey };
 
 export async function fetchChannelReadings(
   channelId: number,

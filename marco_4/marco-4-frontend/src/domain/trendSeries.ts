@@ -1,23 +1,17 @@
 import type { Reading } from '@/api/types';
 
+import type { EnvironmentSample } from './environmentEvaluator';
 import {
-  CO2_THRESHOLDS,
-  classifyCO2,
-  type EnvironmentSample,
-} from './environmentEvaluator';
+  computeCO2SlidingWindow,
+  computeSpO2SlidingWindow,
+} from './slidingWindow';
 import {
-  deduplicateBySeqId,
-  parseNumericValue,
-  parseTimestampMs,
-  roundToTwoDecimals,
-  type ActuatorId,
-  type TelemetryStatus,
-} from './types';
-import {
-  SPO2_THRESHOLDS,
-  classifySpO2,
-  type VitalSample,
-} from './vitalsEvaluator';
+  CLINICAL_ENVIRONMENT_THRESHOLDS,
+  CLINICAL_VITAL_THRESHOLDS,
+  WATERMARK_THRESHOLDS,
+} from './thresholds';
+import type { ActuatorId, TelemetryStatus } from './types';
+import type { VitalSample } from './vitalsEvaluator';
 
 export interface SpO2TrendPoint {
   seqId: string;
@@ -117,7 +111,8 @@ export function formatClockLabel(timestampMs: number, includeSeconds: boolean): 
 
 /**
  * Builds a chronological SpO2 time-series with per-point 30-second Event-Time
- * sliding-window averages (threshold: Critical < 90%, Warning 90–94%, Normal >= 95%).
+ * sliding-window averages by delegating to `computeSpO2SlidingWindow`.
+ * Thresholds: Critical < 90%, Warning 90–94%, Normal >= 95%.
  */
 export function buildSpO2TrendSeries(
   samples: readonly VitalSample[],
@@ -127,8 +122,9 @@ export function buildSpO2TrendSeries(
     staleAfterMs?: number;
   } = {}
 ): SpO2TrendSeriesResult {
-  const windowMs = options.windowMs ?? SPO2_THRESHOLDS.windowMs;
-  const staleAfterMs = options.staleAfterMs ?? SPO2_THRESHOLDS.defaultStaleAfterMs;
+  const windowMs = options.windowMs ?? CLINICAL_VITAL_THRESHOLDS.spo2.windowMs;
+  const staleAfterMs =
+    options.staleAfterMs ?? CLINICAL_VITAL_THRESHOLDS.spo2.defaultStaleAfterMs;
 
   if (!samples || samples.length === 0) {
     return {
@@ -142,76 +138,30 @@ export function buildSpO2TrendSeries(
     };
   }
 
-  const { items, duplicateCount } = deduplicateBySeqId(samples);
+  const sliding = computeSpO2SlidingWindow(samples, { windowMs });
 
-  const normalized: {
-    seqId: string;
-    value: number;
-    timestampMs: number;
-    order: number;
-  }[] = [];
-
-  items.forEach((sample, idx) => {
-    const raw = sample.spo2 ?? sample.value ?? sample.fields?.spo2 ?? sample.fields?.SpO2;
-    const value = parseNumericValue(raw);
-    const ts = parseTimestampMs(sample.timestamp ?? sample.created_at);
-    if (
-      value === null ||
-      value < SPO2_THRESHOLDS.minValid ||
-      value > SPO2_THRESHOLDS.maxValid ||
-      ts === null
-    ) {
-      return;
-    }
-    normalized.push({
-      seqId: String(sample.seq_id ?? sample.entry_id ?? `spo2-${idx + 1}`),
-      value,
-      timestampMs: ts,
-      order: idx,
-    });
-  });
-
-  if (normalized.length === 0) {
+  if (sliding.points.length === 0) {
     return {
       points: [],
       latestRaw: null,
       latestWindowAverage: null,
       status: 'stale',
-      duplicateCount,
+      duplicateCount: sliding.discardedDuplicateCount,
       latestTimestampMs: null,
       isStale: true,
     };
   }
 
-  normalized.sort((a, b) => a.timestampMs - b.timestampMs || a.order - b.order);
-
-  const points: SpO2TrendPoint[] = normalized.map((current, index) => {
-    const windowStartMs = current.timestampMs - windowMs;
-    let sum = 0;
-    let count = 0;
-    for (let i = index; i >= 0; i -= 1) {
-      const candidate = normalized[i];
-      if (candidate.timestampMs < windowStartMs) {
-        break;
-      }
-      sum += candidate.value;
-      count += 1;
-    }
-    const rawAvg = count > 0 ? sum / count : current.value;
-    const status = classifySpO2(rawAvg);
-    const slidingAvg30s = roundToTwoDecimals(rawAvg);
-
-    return {
-      seqId: current.seqId,
-      timestampIso: new Date(current.timestampMs).toISOString(),
-      timestampMs: current.timestampMs,
-      clockLabel: formatClockLabel(current.timestampMs, true),
-      rawSpo2: current.value,
-      slidingAvg30s,
-      status,
-      isCritical: status === 'critical',
-    };
-  });
+  const points: SpO2TrendPoint[] = sliding.points.map((pt, idx) => ({
+    seqId: String(pt.seq_id ?? `spo2-${idx + 1}`),
+    timestampIso: pt.eventTimeIso,
+    timestampMs: pt.eventTimeMs,
+    clockLabel: formatClockLabel(pt.eventTimeMs, true),
+    rawSpo2: pt.rawValue,
+    slidingAvg30s: pt.windowAverage,
+    status: pt.status,
+    isCritical: pt.triggered,
+  }));
 
   const latest = points[points.length - 1];
   const isStale =
@@ -223,7 +173,7 @@ export function buildSpO2TrendSeries(
     latestRaw: latest.rawSpo2,
     latestWindowAverage: latest.slidingAvg30s,
     status: isStale ? 'stale' : latest.status,
-    duplicateCount,
+    duplicateCount: sliding.discardedDuplicateCount,
     latestTimestampMs: latest.timestampMs,
     isStale,
   };
@@ -231,7 +181,8 @@ export function buildSpO2TrendSeries(
 
 /**
  * Builds a chronological CO2 time-series with per-point 5-minute Event-Time
- * sliding-window averages (threshold: Critical > 1000 ppm, Warning 801–1000 ppm, Normal <= 800 ppm).
+ * sliding-window averages by delegating to `computeCO2SlidingWindow`.
+ * Thresholds: Critical > 1000 ppm, Warning 801–1000 ppm, Normal <= 800 ppm.
  */
 export function buildCO2TrendSeries(
   samples: readonly EnvironmentSample[],
@@ -241,8 +192,11 @@ export function buildCO2TrendSeries(
     staleAfterMs?: number;
   } = {}
 ): CO2TrendSeriesResult {
-  const windowMs = options.windowMs ?? CO2_THRESHOLDS.windowMs;
-  const staleAfterMs = options.staleAfterMs ?? CO2_THRESHOLDS.defaultStaleAfterMs;
+  const windowMs =
+    options.windowMs ?? CLINICAL_ENVIRONMENT_THRESHOLDS.co2.windowMs;
+  const staleAfterMs =
+    options.staleAfterMs ??
+    CLINICAL_ENVIRONMENT_THRESHOLDS.co2.defaultStaleAfterMs;
 
   if (!samples || samples.length === 0) {
     return {
@@ -256,71 +210,30 @@ export function buildCO2TrendSeries(
     };
   }
 
-  const { items, duplicateCount } = deduplicateBySeqId(samples);
+  const sliding = computeCO2SlidingWindow(samples, { windowMs });
 
-  const normalized: {
-    seqId: string;
-    value: number;
-    timestampMs: number;
-    order: number;
-  }[] = [];
-
-  items.forEach((sample, idx) => {
-    const raw = sample.co2 ?? sample.fields?.co2 ?? sample.fields?.CO2;
-    const value = parseNumericValue(raw);
-    const ts = parseTimestampMs(sample.timestamp ?? sample.created_at);
-    if (value === null || value < CO2_THRESHOLDS.minValid || ts === null) {
-      return;
-    }
-    normalized.push({
-      seqId: String(sample.seq_id ?? sample.entry_id ?? `co2-${idx + 1}`),
-      value,
-      timestampMs: ts,
-      order: idx,
-    });
-  });
-
-  if (normalized.length === 0) {
+  if (sliding.points.length === 0) {
     return {
       points: [],
       latestRaw: null,
       latestWindowAverage: null,
       status: 'stale',
-      duplicateCount,
+      duplicateCount: sliding.discardedDuplicateCount,
       latestTimestampMs: null,
       isStale: true,
     };
   }
 
-  normalized.sort((a, b) => a.timestampMs - b.timestampMs || a.order - b.order);
-
-  const points: CO2TrendPoint[] = normalized.map((current, index) => {
-    const windowStartMs = current.timestampMs - windowMs;
-    let sum = 0;
-    let count = 0;
-    for (let i = index; i >= 0; i -= 1) {
-      const candidate = normalized[i];
-      if (candidate.timestampMs < windowStartMs) {
-        break;
-      }
-      sum += candidate.value;
-      count += 1;
-    }
-    const rawAvg = count > 0 ? sum / count : current.value;
-    const status = classifyCO2(rawAvg);
-    const slidingAvg5m = Math.round(rawAvg);
-
-    return {
-      seqId: current.seqId,
-      timestampIso: new Date(current.timestampMs).toISOString(),
-      timestampMs: current.timestampMs,
-      clockLabel: formatClockLabel(current.timestampMs, false),
-      rawCo2: Math.round(current.value),
-      slidingAvg5m,
-      status,
-      isCritical: status === 'critical',
-    };
-  });
+  const points: CO2TrendPoint[] = sliding.points.map((pt, idx) => ({
+    seqId: String(pt.seq_id ?? `co2-${idx + 1}`),
+    timestampIso: pt.eventTimeIso,
+    timestampMs: pt.eventTimeMs,
+    clockLabel: formatClockLabel(pt.eventTimeMs, false),
+    rawCo2: Math.round(pt.rawValue),
+    slidingAvg5m: Math.round(pt.windowAverage),
+    status: pt.status,
+    isCritical: pt.triggered,
+  }));
 
   const latest = points[points.length - 1];
   const isStale =
@@ -332,7 +245,7 @@ export function buildCO2TrendSeries(
     latestRaw: latest.rawCo2,
     latestWindowAverage: latest.slidingAvg5m,
     status: isStale ? 'stale' : latest.status,
-    duplicateCount,
+    duplicateCount: sliding.discardedDuplicateCount,
     latestTimestampMs: latest.timestampMs,
     isStale,
   };
@@ -371,7 +284,7 @@ export function buildClinicalEventFeed(params: {
     extraDuplicateCount = 0,
     nanFieldCount = 0,
     nowMs = Date.now(),
-    watermarkToleranceMs = 2 * 60_000,
+    watermarkToleranceMs = WATERMARK_THRESHOLDS.dashboardToleranceMs,
   } = params;
 
   const events: ClinicalEventItem[] = [];

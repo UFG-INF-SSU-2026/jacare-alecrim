@@ -19,15 +19,15 @@ import {
   type ClinicalScenario,
   type UseWardTelemetryResult,
   useWardTelemetry,
-} from '@/api/queries';
+} from '@/api/hooks';
 import WardDashboardScreen from '@/app/index';
-import { buildWardDashboardSnapshot } from '@/domain/clinicalTelemetry';
 import {
   buildCO2TrendSeries,
   buildClinicalEventFeed,
   buildClinicalTrendStreams,
   buildSpO2TrendSeries,
-} from '@/domain/trendSeries';
+  buildWardDashboardSnapshot,
+} from '@/domain';
 import {
   DAYLIGHT_PALETTE,
   NIGHT_REST_PALETTE,
@@ -81,7 +81,7 @@ jest.mock('expo-haptics', () => ({
   selectionAsync: jest.fn(() => Promise.resolve()),
 }));
 
-jest.mock('@/api/queries', () => ({
+jest.mock('@/api/hooks', () => ({
   useWardTelemetry: jest.fn(),
 }));
 

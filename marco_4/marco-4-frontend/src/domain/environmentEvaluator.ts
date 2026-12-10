@@ -1,10 +1,15 @@
 import type { FieldValue, Reading } from '@/api/types';
 
+import { extractEventTimeMs } from './streamQuality';
+import {
+  CLINICAL_ENVIRONMENT_THRESHOLDS,
+  ESP32_ACTUATOR_THRESHOLDS,
+  ESP32_SENSOR_LIMITS,
+} from './thresholds';
 import {
   deduplicateBySeqId,
   parseBinaryActuatorState,
   parseNumericValue,
-  parseTimestampMs,
   roundToTwoDecimals,
   type ActuatorActivationSource,
   type ActuatorState,
@@ -17,47 +22,53 @@ import {
   type SpO2WindowEvaluation,
 } from './vitalsEvaluator';
 
-export const CO2_THRESHOLDS = {
-  normalMax: 800,
-  warningMax: 1000,
-  minValid: 0,
-  windowMs: 5 * 60_000,
-  defaultStaleAfterMs: 10 * 60_000,
-} as const;
+/** Canonical simulated CO2 clinical thresholds sourced from `src/domain/thresholds.ts` */
+export const CO2_THRESHOLDS = CLINICAL_ENVIRONMENT_THRESHOLDS.co2;
 
+/**
+ * Canonical temperature thresholds sourced from `src/domain/thresholds.ts`:
+ * - Clinical ward comfort severity bands: 20–24 °C normal, 18–27 °C warning
+ * - Physical ESP32 AC default activation: > 28.0 °C (configurable 16.0–32.0 °C)
+ * - DHT22 physical validity: -40.0..80.0 °C
+ */
 export const TEMPERATURE_THRESHOLDS = {
-  normalMin: 20,
-  normalMax: 24,
-  warningLowMin: 18,
-  warningHighMax: 27,
-  coolingActivationC: 24,
+  ...CLINICAL_ENVIRONMENT_THRESHOLDS.temperature,
+  coolingActivationC: ESP32_ACTUATOR_THRESHOLDS.acDefaultThresholdC,
 } as const;
 
+/**
+ * Canonical relative humidity thresholds sourced from `src/domain/thresholds.ts`:
+ * - Clinical ward comfort severity bands: 40–60% normal, 30–70% warning
+ * - Physical ESP32 Humidifier activation: < 40.0%
+ * - DHT22 physical validity: 0.0..100.0%
+ */
 export const HUMIDITY_THRESHOLDS = {
-  normalMin: 40,
-  normalMax: 60,
-  warningLowMin: 30,
-  warningHighMax: 70,
-  humidifierActivationPct: 40,
-  minValid: 0,
-  maxValid: 100,
+  ...CLINICAL_ENVIRONMENT_THRESHOLDS.humidity,
+  humidifierActivationPct: ESP32_ACTUATOR_THRESHOLDS.humidifierActivationBelowPct,
 } as const;
 
+/**
+ * Canonical flammable gas (MQ-2, Canal 3499366 field3) thresholds sourced from `src/domain/thresholds.ts`:
+ * - Clinical severity bands: <= 400 PPM normal, 400.01–2000 PPM warning, > 2000 PPM critical
+ * - Physical ESP32 Ventilation activation: > 2000.0 PPM
+ * - MQ-2 physical validity: 0.1..100000.0 PPM
+ */
 export const GAS_INDEX_THRESHOLDS = {
-  normalMax: 200,
-  warningMax: 400,
-  minValid: 0,
+  ...CLINICAL_ENVIRONMENT_THRESHOLDS.gasPpm,
+  ventilationActivationPpm: ESP32_ACTUATOR_THRESHOLDS.ventilationGasActivationAbovePpm,
 } as const;
 
 export interface EnvironmentSample extends IdentifiableSample {
   co2?: FieldValue;
+  co2Ppm?: FieldValue;
   temperature?: FieldValue;
   humidity?: FieldValue;
   gasIndex?: FieldValue;
   odorIndex?: FieldValue;
+  tempoEvento?: string | number | null;
   timestamp?: string | number | null;
   created_at?: string | null;
-  /** Compatible with backend Reading from Channel 3499366 (field1=Temp, field2=Humidity, field3=Gas/Odor) */
+  /** Compatible with backend Reading from Channel 3499366 (field1=Temp, field2=Humidity, field3=Gas PPM) */
   fields?: Reading['fields'];
 }
 
@@ -65,10 +76,17 @@ export interface ActuatorTelemetrySample extends IdentifiableSample {
   airConditioner?: FieldValue;
   humidifier?: FieldValue;
   ventilation?: FieldValue;
+  acThresholdC?: FieldValue;
+  tempoEvento?: string | number | null;
   timestamp?: string | number | null;
   created_at?: string | null;
-  /** Compatible with backend Reading from Channel 3540202 (field1=AC, field2=Humidifier, field3=Ventilation) */
+  /** Compatible with backend Reading from Channel 3540202 (field1=AC, field2=Humidifier, field3=Ventilation, field4=AC limit) */
   fields?: Reading['fields'];
+}
+
+export interface AirConditionerEvaluationOptions {
+  /** Override active ESP32 AC temperature limit (°C); defaults to telemetry field4 (if in 16–32 °C) or 28.0 °C */
+  acThresholdC?: number;
 }
 
 export interface CO2EvaluationOptions {
@@ -109,11 +127,12 @@ export interface EnvironmentEvaluation {
 export interface RoomActuatorsEvaluation {
   airConditioner: ActuatorState;
   humidifier: ActuatorState;
+  ventilation: ActuatorState;
   nursingCallPanel: ActuatorState;
 }
 
 function extractCo2Value(sample: EnvironmentSample): number | null {
-  const raw = sample.co2 ?? sample.fields?.co2 ?? sample.fields?.CO2;
+  const raw = sample.co2 ?? sample.co2Ppm ?? sample.fields?.co2 ?? sample.fields?.CO2;
   const parsed = parseNumericValue(raw);
   if (parsed === null || parsed < CO2_THRESHOLDS.minValid) {
     return null;
@@ -124,7 +143,15 @@ function extractCo2Value(sample: EnvironmentSample): number | null {
 function extractTemperatureValue(sample: EnvironmentSample): number | null {
   const raw =
     sample.temperature ?? sample.fields?.temperature ?? sample.fields?.field1;
-  return parseNumericValue(raw);
+  const parsed = parseNumericValue(raw);
+  if (
+    parsed === null ||
+    parsed < ESP32_SENSOR_LIMITS.temperatureC.min ||
+    parsed > ESP32_SENSOR_LIMITS.temperatureC.max
+  ) {
+    return null;
+  }
+  return parsed;
 }
 
 function extractHumidityValue(sample: EnvironmentSample): number | null {
@@ -133,8 +160,8 @@ function extractHumidityValue(sample: EnvironmentSample): number | null {
   const parsed = parseNumericValue(raw);
   if (
     parsed === null ||
-    parsed < HUMIDITY_THRESHOLDS.minValid ||
-    parsed > HUMIDITY_THRESHOLDS.maxValid
+    parsed < ESP32_SENSOR_LIMITS.humidityPct.min ||
+    parsed > ESP32_SENSOR_LIMITS.humidityPct.max
   ) {
     return null;
   }
@@ -149,17 +176,22 @@ function extractGasIndexValue(sample: EnvironmentSample): number | null {
     sample.fields?.gas_index ??
     sample.fields?.field3;
   const parsed = parseNumericValue(raw);
-  if (parsed === null || parsed < GAS_INDEX_THRESHOLDS.minValid) {
+  if (
+    parsed === null ||
+    parsed < ESP32_SENSOR_LIMITS.gasPpm.min ||
+    parsed > ESP32_SENSOR_LIMITS.gasPpm.max
+  ) {
     return null;
   }
   return parsed;
 }
 
 function extractSampleTimestampMs(sample: {
+  tempoEvento?: string | number | null;
   timestamp?: string | number | null;
   created_at?: string | null;
 }): number | null {
-  return parseTimestampMs(sample.timestamp ?? sample.created_at);
+  return extractEventTimeMs(sample);
 }
 
 /**
@@ -184,14 +216,19 @@ export function classifyCO2(co2Ppm: FieldValue | unknown): TelemetryStatus {
 }
 
 /**
- * Classifies ward room temperature (°C):
+ * Classifies ward room temperature (°C) using clinical comfort bands:
  * - Normal: 20 – 24 °C
  * - Warning: 18 – 19.99 °C or 24.01 – 27 °C
  * - Critical: < 18 °C or > 27 °C
+ * - Stale: null, undefined, NaN, or outside DHT22 physical limits [-40.0, 80.0] °C
  */
 export function classifyTemperature(tempC: FieldValue | unknown): TelemetryStatus {
   const value = parseNumericValue(tempC);
-  if (value === null) {
+  if (
+    value === null ||
+    value < TEMPERATURE_THRESHOLDS.minValid ||
+    value > TEMPERATURE_THRESHOLDS.maxValid
+  ) {
     return 'stale';
   }
   if (
@@ -214,6 +251,7 @@ export function classifyTemperature(tempC: FieldValue | unknown): TelemetryStatu
  * - Normal: 40 – 60%
  * - Warning: 30 – 39.99% or 60.01 – 70%
  * - Critical: < 30% or > 70%
+ * - Stale: null, undefined, NaN, or outside DHT22 physical limits [0.0, 100.0]%
  */
 export function classifyHumidity(humidityPct: FieldValue | unknown): TelemetryStatus {
   const value = parseNumericValue(humidityPct);
@@ -240,14 +278,19 @@ export function classifyHumidity(humidityPct: FieldValue | unknown): TelemetrySt
 }
 
 /**
- * Classifies flammable gas / odor index (PPM, Channel 3499366 field3):
- * - Normal: <= 200 PPM
- * - Warning: > 200 and <= 400 PPM
- * - Critical: > 400 PPM
+ * Classifies MQ-2 flammable gas reading (PPM, Channel 3499366 field3):
+ * - Normal: 0.1 – 400 PPM
+ * - Warning: > 400 and <= 2000 PPM
+ * - Critical: > 2000 PPM (aligned with ESP32_Atuadores ventilation relay trigger)
+ * - Stale: null, undefined, NaN, or outside MQ-2 physical limits [0.1, 100000.0] PPM
  */
 export function classifyGasIndex(gasPpm: FieldValue | unknown): TelemetryStatus {
   const value = parseNumericValue(gasPpm);
-  if (value === null || value < GAS_INDEX_THRESHOLDS.minValid) {
+  if (
+    value === null ||
+    value < GAS_INDEX_THRESHOLDS.minValid ||
+    value > GAS_INDEX_THRESHOLDS.maxValid
+  ) {
     return 'stale';
   }
   if (value <= GAS_INDEX_THRESHOLDS.normalMax) {
@@ -482,31 +525,54 @@ function resolveSource(
   return 'standby';
 }
 
+function resolveActiveAcThresholdC(
+  actuatorTelemetry?: ActuatorTelemetrySample | null,
+  options?: AirConditionerEvaluationOptions
+): number {
+  const explicit = options?.acThresholdC;
+  if (
+    explicit !== undefined &&
+    Number.isFinite(explicit) &&
+    explicit >= ESP32_ACTUATOR_THRESHOLDS.acDeviceMinC &&
+    explicit <= ESP32_ACTUATOR_THRESHOLDS.acDeviceMaxC
+  ) {
+    return explicit;
+  }
+
+  const telemetryLimit = parseNumericValue(
+    actuatorTelemetry?.acThresholdC ?? actuatorTelemetry?.fields?.field4
+  );
+  if (
+    telemetryLimit !== null &&
+    telemetryLimit >= ESP32_ACTUATOR_THRESHOLDS.acDeviceMinC &&
+    telemetryLimit <= ESP32_ACTUATOR_THRESHOLDS.acDeviceMaxC
+  ) {
+    return telemetryLimit;
+  }
+
+  return ESP32_ACTUATOR_THRESHOLDS.acDefaultThresholdC;
+}
+
 /**
  * Computes the operational state of Air Conditioning / Exhaust (ar_condicionado_quarto).
- * Activates on CO2 5-min avg > 1000 ppm, temperature > 24 °C, or backend actuator telemetry (field1/field3 = 1).
+ * Activates on CO2 5-min avg > 1000 ppm, temperature > active ESP32 AC limit (default 28.0 °C,
+ * configurable 16.0–32.0 °C via field4/options), or backend actuator telemetry (field1 = 1).
  */
 export function evaluateAirConditionerActuator(
   environment: EnvironmentEvaluation,
-  actuatorTelemetry?: ActuatorTelemetrySample | null
+  actuatorTelemetry?: ActuatorTelemetrySample | null,
+  options?: AirConditionerEvaluationOptions
 ): ActuatorState {
+  const acThresholdC = resolveActiveAcThresholdC(actuatorTelemetry, options);
   const acTelemetry = parseBinaryActuatorState(
     actuatorTelemetry?.airConditioner ?? actuatorTelemetry?.fields?.field1
   );
-  const ventTelemetry = parseBinaryActuatorState(
-    actuatorTelemetry?.ventilation ?? actuatorTelemetry?.fields?.field3
-  );
-  const telemetryActive =
-    acTelemetry === true || ventTelemetry === true
-      ? true
-      : acTelemetry === false || ventTelemetry === false
-        ? false
-        : null;
+  const telemetryActive = acTelemetry;
 
   const co2Critical = environment.co2.exhaustTriggered;
   const tempWarm =
     environment.temperature.value !== null &&
-    environment.temperature.value > TEMPERATURE_THRESHOLDS.coolingActivationC;
+    environment.temperature.value > acThresholdC;
   const ruleActive = co2Critical || tempWarm;
 
   const hasAnyInput =
@@ -536,7 +602,7 @@ export function evaluateAirConditionerActuator(
       status: 'actuatorActive',
       command: 'aumentar_exaustao',
       source,
-      reason: `Exaustão acionada: média CO2 (5 min) em ${environment.co2.windowAverage} ppm (> 1000 ppm).`,
+      reason: `Exaustão acionada: média CO2 (5 min) em ${environment.co2.windowAverage} ppm (> ${CO2_THRESHOLDS.warningMax} ppm).`,
     };
   }
 
@@ -548,7 +614,7 @@ export function evaluateAirConditionerActuator(
       status: 'actuatorActive',
       command: 'resfriar',
       source,
-      reason: `Climatização ativa: temperatura em ${environment.temperature.value} °C (> 24 °C).`,
+      reason: `Climatização ativa: temperatura em ${environment.temperature.value} °C (> ${acThresholdC} °C).`,
     };
   }
 
@@ -660,13 +726,84 @@ export function evaluateHumidifierActuator(
 }
 
 /**
- * Computes unified actuator states for Air Conditioning, Humidifier,
+ * Computes the operational state of Room Ventilation (ventilacao_quarto).
+ * Aligned with `ESP32_Atuadores`: activates on flammable gas > 2000.0 PPM or backend telemetry (field3 = 1).
+ */
+export function evaluateVentilationActuator(
+  environment: EnvironmentEvaluation,
+  actuatorTelemetry?: ActuatorTelemetrySample | null
+): ActuatorState {
+  const telemetryActive = parseBinaryActuatorState(
+    actuatorTelemetry?.ventilation ?? actuatorTelemetry?.fields?.field3
+  );
+
+  const highGas =
+    environment.gasIndex.value !== null &&
+    environment.gasIndex.value >
+      ESP32_ACTUATOR_THRESHOLDS.ventilationGasActivationAbovePpm;
+  const ruleActive = highGas;
+
+  const hasAnyInput =
+    environment.gasIndex.value !== null || telemetryActive !== null;
+
+  const source = resolveSource(ruleActive, telemetryActive, hasAnyInput);
+
+  if (!hasAnyInput) {
+    return {
+      id: 'ventilacao_quarto',
+      label: 'Ventilação do quarto',
+      active: false,
+      status: 'stale',
+      command: 'desligado',
+      source: 'stale',
+      reason: 'Sem telemetria de gás inflamável ou do atuador disponível.',
+    };
+  }
+
+  if (highGas) {
+    return {
+      id: 'ventilacao_quarto',
+      label: 'Ventilação do quarto',
+      active: true,
+      status: 'actuatorActive',
+      command: 'ventilar',
+      source,
+      reason: `Ventilação acionada: gás inflamável em ${environment.gasIndex.value} PPM (> ${ESP32_ACTUATOR_THRESHOLDS.ventilationGasActivationAbovePpm} PPM).`,
+    };
+  }
+
+  if (telemetryActive === true) {
+    return {
+      id: 'ventilacao_quarto',
+      label: 'Ventilação do quarto',
+      active: true,
+      status: 'actuatorActive',
+      command: 'ligado',
+      source,
+      reason: 'Ventilação reportada como ligada pelo controlador do quarto.',
+    };
+  }
+
+  return {
+    id: 'ventilacao_quarto',
+    label: 'Ventilação do quarto',
+    active: false,
+    status: 'normal',
+    command: 'desligado',
+    source: 'standby',
+    reason: 'Em espera — concentração de gás inflamável dentro dos limites.',
+  };
+}
+
+/**
+ * Computes unified actuator states for Air Conditioning, Humidifier, Ventilation,
  * and Nursing Emergency Call Panel across quarto-204 & paciente-leito-A.
  */
 export function evaluateRoomActuators(params: {
   environment: EnvironmentEvaluation;
   spo2?: SpO2WindowEvaluation;
   actuatorTelemetry?: ActuatorTelemetrySample | null;
+  acOptions?: AirConditionerEvaluationOptions;
 }): RoomActuatorsEvaluation {
   const defaultSpO2: SpO2WindowEvaluation = {
     status: 'stale',
@@ -683,9 +820,14 @@ export function evaluateRoomActuators(params: {
   return {
     airConditioner: evaluateAirConditionerActuator(
       params.environment,
-      params.actuatorTelemetry
+      params.actuatorTelemetry,
+      params.acOptions
     ),
     humidifier: evaluateHumidifierActuator(
+      params.environment,
+      params.actuatorTelemetry
+    ),
+    ventilation: evaluateVentilationActuator(
       params.environment,
       params.actuatorTelemetry
     ),

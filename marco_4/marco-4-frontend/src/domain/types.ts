@@ -7,6 +7,7 @@ export type TelemetryStatus = Exclude<ClinicalStatus, 'actuatorActive'>;
 export type ActuatorId =
   | 'ar_condicionado_quarto'
   | 'umidificador_quarto'
+  | 'ventilacao_quarto'
   | 'painel_enfermagem';
 
 export type ActuatorActivationSource =

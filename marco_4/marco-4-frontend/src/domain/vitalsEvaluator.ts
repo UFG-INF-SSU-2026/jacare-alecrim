@@ -1,9 +1,10 @@
 import type { FieldValue, Reading } from '@/api/types';
 
+import { extractEventTimeMs } from './streamQuality';
+import { CLINICAL_VITAL_THRESHOLDS } from './thresholds';
 import {
   deduplicateBySeqId,
   parseNumericValue,
-  parseTimestampMs,
   roundToTwoDecimals,
   type ActuatorState,
   type ClinicalAlert,
@@ -11,23 +12,11 @@ import {
   type TelemetryStatus,
 } from './types';
 
-export const SPO2_THRESHOLDS = {
-  normalMin: 95,
-  warningMin: 90,
-  minValid: 0,
-  maxValid: 100,
-  windowMs: 30_000,
-  defaultStaleAfterMs: 60_000,
-} as const;
+/** Canonical SpO2 clinical thresholds sourced from `src/domain/thresholds.ts` */
+export const SPO2_THRESHOLDS = CLINICAL_VITAL_THRESHOLDS.spo2;
 
-export const HEART_RATE_THRESHOLDS = {
-  normalMin: 60,
-  normalMax: 100,
-  warningLowMin: 50,
-  warningHighMax: 120,
-  minValid: 1,
-  maxValid: 300,
-} as const;
+/** Canonical adult Heart Rate clinical thresholds sourced from `src/domain/thresholds.ts` */
+export const HEART_RATE_THRESHOLDS = CLINICAL_VITAL_THRESHOLDS.heartRate;
 
 export interface VitalSample extends IdentifiableSample {
   spo2?: FieldValue;
@@ -35,6 +24,7 @@ export interface VitalSample extends IdentifiableSample {
   value?: FieldValue;
   heartRate?: FieldValue;
   heart_rate?: FieldValue;
+  tempoEvento?: string | number | null;
   timestamp?: string | number | null;
   created_at?: string | null;
   fields?: Reading['fields'];
@@ -105,7 +95,7 @@ function extractHeartRateValue(sample: VitalSample): number | null {
 }
 
 function extractSampleTimestampMs(sample: VitalSample): number | null {
-  return parseTimestampMs(sample.timestamp ?? sample.created_at);
+  return extractEventTimeMs(sample);
 }
 
 /**

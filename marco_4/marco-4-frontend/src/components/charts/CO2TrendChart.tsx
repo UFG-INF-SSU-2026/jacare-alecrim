@@ -3,7 +3,11 @@ import React, { useMemo, useRef, useState } from 'react';
 import { type LayoutChangeEvent, Platform, Text, View } from 'react-native';
 import { LineChart } from 'react-native-gifted-charts';
 
-import type { CO2TrendPoint, CO2TrendSeriesResult } from '@/domain/trendSeries';
+import {
+  CLINICAL_ENVIRONMENT_THRESHOLDS,
+  type CO2TrendPoint,
+  type CO2TrendSeriesResult,
+} from '@/domain';
 import {
   continuousRadius,
   typography,
@@ -86,7 +90,7 @@ export function CO2TrendChart({
         value: Math.max(Y_AXIS_OFFSET, pt.rawCo2),
         label: showLabel ? pt.clockLabel : '',
         dataPointColor:
-          pt.rawCo2 > 1000
+          pt.rawCo2 > CLINICAL_ENVIRONMENT_THRESHOLDS.co2.warningMax
             ? colors.status.critical.solid
             : colors.chart.rawSeries,
         meta: pt,
@@ -197,14 +201,14 @@ export function CO2TrendChart({
             xAxisLabelsHeight={22}
             labelsExtraHeight={6}
             showReferenceLine1
-            referenceLine1Position={1000}
+            referenceLine1Position={CLINICAL_ENVIRONMENT_THRESHOLDS.co2.warningMax}
             referenceLine1Config={{
               color: colors.chart.criticalThreshold,
               dashWidth: 6,
               dashGap: 4,
               thickness: 1.5,
               type: 'dashed',
-              labelText: 'Crítico 1000 ppm',
+              labelText: `Crítico ${CLINICAL_ENVIRONMENT_THRESHOLDS.co2.warningMax} ppm`,
               labelTextStyle: {
                 ...typography.chartAxis,
                 color: colors.chart.criticalThreshold,
@@ -212,7 +216,7 @@ export function CO2TrendChart({
               },
             }}
             showReferenceLine2
-            referenceLine2Position={800}
+            referenceLine2Position={CLINICAL_ENVIRONMENT_THRESHOLDS.co2.normalMax}
             referenceLine2Config={{
               color: colors.status.warning.border,
               dashWidth: 3,

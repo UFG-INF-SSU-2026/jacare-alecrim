@@ -3,7 +3,11 @@ import React, { useMemo, useRef, useState } from 'react';
 import { type LayoutChangeEvent, Platform, Text, View } from 'react-native';
 import { LineChart } from 'react-native-gifted-charts';
 
-import type { SpO2TrendPoint, SpO2TrendSeriesResult } from '@/domain/trendSeries';
+import {
+  CLINICAL_VITAL_THRESHOLDS,
+  type SpO2TrendPoint,
+  type SpO2TrendSeriesResult,
+} from '@/domain';
 import {
   continuousRadius,
   typography,
@@ -77,7 +81,9 @@ export function SpO2TrendChart({
         value: Math.min(100, Math.max(Y_AXIS_OFFSET, pt.rawSpo2)),
         label: showLabel ? pt.clockLabel.slice(3) : '',
         dataPointColor:
-          pt.rawSpo2 < 90 ? colors.status.critical.solid : colors.chart.rawSeries,
+          pt.rawSpo2 < CLINICAL_VITAL_THRESHOLDS.spo2.warningMin
+            ? colors.status.critical.solid
+            : colors.chart.rawSeries,
         meta: pt,
       };
     });
@@ -186,14 +192,14 @@ export function SpO2TrendChart({
             xAxisLabelsHeight={22}
             labelsExtraHeight={6}
             showReferenceLine1
-            referenceLine1Position={90}
+            referenceLine1Position={CLINICAL_VITAL_THRESHOLDS.spo2.warningMin}
             referenceLine1Config={{
               color: colors.chart.criticalThreshold,
               dashWidth: 6,
               dashGap: 4,
               thickness: 1.5,
               type: 'dashed',
-              labelText: 'Crítico 90%',
+              labelText: `Crítico ${CLINICAL_VITAL_THRESHOLDS.spo2.warningMin}%`,
               labelTextStyle: {
                 ...typography.chartAxis,
                 color: colors.chart.criticalThreshold,
@@ -201,7 +207,7 @@ export function SpO2TrendChart({
               },
             }}
             showReferenceLine2
-            referenceLine2Position={95}
+            referenceLine2Position={CLINICAL_VITAL_THRESHOLDS.spo2.normalMin}
             referenceLine2Config={{
               color: colors.status.warning.border,
               dashWidth: 3,

@@ -3,7 +3,9 @@ import { useQuery, type UseQueryOptions, type UseQueryResult } from '@tanstack/r
 import { ApiError, createApiClient } from '../client';
 import type { Channel } from '../types';
 
-export const CHANNELS_QUERY_KEY = ['channels'] as const;
+import { CHANNELS_QUERY_KEY } from './queryKeys';
+
+export { CHANNELS_QUERY_KEY };
 
 export async function fetchChannels(signal?: AbortSignal): Promise<Channel[]> {
   const client = createApiClient();

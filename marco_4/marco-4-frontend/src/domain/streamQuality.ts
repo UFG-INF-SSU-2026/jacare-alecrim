@@ -1,9 +1,11 @@
+import { WATERMARK_THRESHOLDS } from './thresholds';
 import {
   parseTimestampMs,
   type IdentifiableSample,
 } from './types';
 
-export const DEFAULT_WATERMARK_TOLERANCE_MS = 60_000;
+export const DEFAULT_WATERMARK_TOLERANCE_MS =
+  WATERMARK_THRESHOLDS.streamDefaultToleranceMs;
 
 export interface StreamEvent extends IdentifiableSample {
   tempoEvento?: string | number | null;

@@ -1,7 +1,9 @@
+import { ESP32_CHANNELS } from '@/domain/thresholds';
+
 import type { components, operations, paths } from './schema';
 
-export const SENSOR_CHANNEL_ID = 3499366;
-export const ACTUATOR_CHANNEL_ID = 3540202;
+export const SENSOR_CHANNEL_ID = ESP32_CHANNELS.sensorChannelId;
+export const ACTUATOR_CHANNEL_ID = ESP32_CHANNELS.actuatorChannelId;
 
 export type FieldValue = components['schemas']['FieldValue'];
 export type FieldMetadata = components['schemas']['FieldMetadata'];

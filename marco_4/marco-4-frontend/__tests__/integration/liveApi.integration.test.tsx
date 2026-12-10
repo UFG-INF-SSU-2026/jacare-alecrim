@@ -7,8 +7,8 @@ import {
   useChannels,
   useHealthStatus,
   useLatestReadings,
+  useWardTelemetry,
 } from '@/api/hooks';
-import { useWardTelemetry } from '@/api/queries';
 import { ACTUATOR_CHANNEL_ID, SENSOR_CHANNEL_ID } from '@/api/types';
 import WardDashboardScreen from '@/app/index';
 import { ClinicalThemeProvider } from '@/theme';

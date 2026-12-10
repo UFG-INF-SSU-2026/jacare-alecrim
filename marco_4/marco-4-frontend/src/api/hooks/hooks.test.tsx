@@ -3,10 +3,18 @@ import { renderHook, waitFor } from '@testing-library/react-native';
 import type { PropsWithChildren } from 'react';
 
 import {
+  CHANNELS_QUERY_KEY,
+  HEALTH_QUERY_KEY,
+  latestReadingQueryKey,
+  queryKeys,
+  readingsQueryKey,
   useChannels,
   useHealthStatus,
+  useLatestChannelReading,
   useLatestReadings,
+  useWardTelemetry,
 } from '@/api/hooks';
+import * as queriesFacade from '@/api/queries';
 import { SENSOR_CHANNEL_ID } from '@/api/types';
 
 function createWrapper() {
@@ -132,5 +140,23 @@ describe('API TanStack Query hooks', () => {
     expect(requestedUrl).toBe(
       `http://192.168.1.50:8000/api/v1/channels/${SENSOR_CHANNEL_ID}/readings?limit=25`
     );
+  });
+
+  it('exposes a single canonical queryKeys registry and re-exports identical hook references from src/api/queries.ts', () => {
+    expect(queryKeys.health).toBe(HEALTH_QUERY_KEY);
+    expect(queryKeys.channels).toBe(CHANNELS_QUERY_KEY);
+    expect(queryKeys.readings(SENSOR_CHANNEL_ID, { limit: 10 })).toEqual(
+      readingsQueryKey(SENSOR_CHANNEL_ID, { limit: 10 })
+    );
+    expect(queryKeys.latestReading(SENSOR_CHANNEL_ID)).toEqual(
+      latestReadingQueryKey(SENSOR_CHANNEL_ID)
+    );
+
+    expect(queriesFacade.queryKeys).toBe(queryKeys);
+    expect(queriesFacade.useHealthStatus).toBe(useHealthStatus);
+    expect(queriesFacade.useChannels).toBe(useChannels);
+    expect(queriesFacade.useLatestReadings).toBe(useLatestReadings);
+    expect(queriesFacade.useLatestChannelReading).toBe(useLatestChannelReading);
+    expect(queriesFacade.useWardTelemetry).toBe(useWardTelemetry);
   });
 });
