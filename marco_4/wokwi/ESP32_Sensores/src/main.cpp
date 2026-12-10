@@ -172,11 +172,51 @@ void connectWifi() {
   Serial.println("wifi conectado\n");
 }
 
+struct PontoCalibracao {
+  int adc;
+  float ppm;
+};
+
+const PontoCalibracao curvaMQ2[] = {
+  {843, 0.1f},
+  {1019, 0.2f},
+  {1317, 0.4f},
+  {1712, 1.0f},
+  {2115, 3.0f},
+  {2513, 8.0f},
+  {2893, 23.0f},
+  {3264, 76.0f},
+  {3277, 79.0f},
+  {3525, 229.0f},
+  {3713, 692.0f},
+  {3779, 1148.0f},
+  {3830, 1820.0f},
+  {3919, 5248.0f},
+  {3977, 14454.0f},
+  {3982, 15849.0f},
+  {4014, 36308.0f},
+  {4021, 45709.0f},
+  {4031, 66069.0f},
+  {4041, 100000.0f}
+};
+const int NUM_PONTOS = sizeof(curvaMQ2) / sizeof(curvaMQ2[0]);
+
 float calcularPPM(int valorCru) {
-  if (valorCru <= 843) return 0.1;
-  if (valorCru >= 4041) return 100000.0;
-  float ratio = (4095.0 / (float)valorCru) - 1.0;
-  return pow(10, (-2.478 * log10(ratio) + 0.356));
+  if (valorCru <= curvaMQ2[0].adc) return curvaMQ2[0].ppm;
+  if (valorCru >= curvaMQ2[NUM_PONTOS - 1].adc) return curvaMQ2[NUM_PONTOS - 1].ppm;
+
+  float logR = log10f((4095.0f / (float)valorCru) - 1.0f);
+  for (int i = 0; i < NUM_PONTOS - 1; i++) {
+    if (valorCru <= curvaMQ2[i + 1].adc) {
+      float logR0 = log10f((4095.0f / (float)curvaMQ2[i].adc) - 1.0f);
+      float logR1 = log10f((4095.0f / (float)curvaMQ2[i + 1].adc) - 1.0f);
+      float frac = (logR - logR0) / (logR1 - logR0);
+      float logP0 = log10f(curvaMQ2[i].ppm);
+      float logP1 = log10f(curvaMQ2[i + 1].ppm);
+      return powf(10.0f, logP0 + frac * (logP1 - logP0));
+    }
+  }
+  return curvaMQ2[NUM_PONTOS - 1].ppm;
 }
 
 void esperarComMqtt(unsigned long ms) {
