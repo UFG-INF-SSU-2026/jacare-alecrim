@@ -3,8 +3,6 @@ import { useQuery, type UseQueryOptions, type UseQueryResult } from '@tanstack/r
 import { ApiError, createApiClient } from '../client';
 import {
   SENSOR_CHANNEL_ID,
-  normalizeReading,
-  normalizeReadingsResponse,
   type Reading,
   type ReadingsQueryParams,
 } from '../types';
@@ -39,15 +37,15 @@ export async function fetchChannelReadings(
     );
   }
 
-  try {
-    return normalizeReadingsResponse(data);
-  } catch {
+  if (!Array.isArray(data)) {
     throw new ApiError(
       `Invalid readings payload for channel ${channelId}`,
       response.status,
       data
     );
   }
+
+  return data;
 }
 
 export async function fetchLatestChannelReading(
@@ -70,15 +68,15 @@ export async function fetchLatestChannelReading(
     );
   }
 
-  try {
-    return normalizeReading(data);
-  } catch {
+  if (!data || typeof data !== 'object' || !Number.isInteger(data.channel_id)) {
     throw new ApiError(
       `Invalid latest reading payload for channel ${channelId}`,
       response.status,
       data
     );
   }
+
+  return data;
 }
 
 export type UseLatestReadingsOptions = Omit<

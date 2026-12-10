@@ -1,7 +1,7 @@
 import { useQuery, type UseQueryOptions, type UseQueryResult } from '@tanstack/react-query';
 
 import { ApiError, createApiClient } from '../client';
-import { normalizeChannelsResponse, type Channel } from '../types';
+import type { Channel } from '../types';
 
 export const CHANNELS_QUERY_KEY = ['channels'] as const;
 
@@ -17,11 +17,11 @@ export async function fetchChannels(signal?: AbortSignal): Promise<Channel[]> {
     );
   }
 
-  try {
-    return normalizeChannelsResponse(data);
-  } catch {
+  if (!Array.isArray(data)) {
     throw new ApiError('Invalid /api/v1/channels response payload', response.status, data);
   }
+
+  return data;
 }
 
 export type UseChannelsOptions = Omit<

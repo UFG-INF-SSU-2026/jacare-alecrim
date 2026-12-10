@@ -1,7 +1,7 @@
 import { useQuery, type UseQueryOptions, type UseQueryResult } from '@tanstack/react-query';
 
 import { ApiError, createApiClient } from '../client';
-import { normalizeHealthResponse, type HealthStatusResponse } from '../types';
+import type { HealthStatusResponse } from '../types';
 
 export const HEALTH_QUERY_KEY = ['health'] as const;
 
@@ -17,11 +17,11 @@ export async function fetchHealthStatus(signal?: AbortSignal): Promise<HealthSta
     );
   }
 
-  try {
-    return normalizeHealthResponse(data);
-  } catch {
+  if (!data || typeof data.status !== 'string') {
     throw new ApiError('Invalid /health response payload', response.status, data);
   }
+
+  return { ...data, status: data.status };
 }
 
 export type UseHealthStatusOptions = Omit<

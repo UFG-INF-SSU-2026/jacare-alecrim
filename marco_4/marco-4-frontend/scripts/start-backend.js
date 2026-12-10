@@ -3,17 +3,38 @@
 
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
 
 const FRONTEND_DIR = path.resolve(__dirname, '..');
 const BACKEND_DIR = path.resolve(
   FRONTEND_DIR,
-  process.env.BACKEND_DIR || '../marco-4-comp-ubiqua-main'
+  process.env.BACKEND_DIR || '../backend'
 );
+const DEFAULT_CERT_FILE = path.resolve(FRONTEND_DIR, '../certs/cert.pem');
+const DEFAULT_KEY_FILE = path.resolve(FRONTEND_DIR, '../certs/key.pem');
+
+const SSL_CERTFILE =
+  process.env.SSL_CERTFILE ||
+  (fs.existsSync(DEFAULT_CERT_FILE) ? DEFAULT_CERT_FILE : '');
+const SSL_KEYFILE =
+  process.env.SSL_KEYFILE ||
+  (fs.existsSync(DEFAULT_KEY_FILE) ? DEFAULT_KEY_FILE : '');
+const HAS_TLS_CERTS = Boolean(
+  SSL_CERTFILE &&
+    SSL_KEYFILE &&
+    fs.existsSync(SSL_CERTFILE) &&
+    fs.existsSync(SSL_KEYFILE)
+);
+
+const PROTOCOL = (
+  process.env.BACKEND_PROTOCOL || (HAS_TLS_CERTS ? 'https' : 'http')
+).toLowerCase();
 const HOST = process.env.BACKEND_HOST || '127.0.0.1';
-const PORT = process.env.BACKEND_PORT || '8000';
-const HEALTH_URL = `http://${HOST}:${PORT}/health`;
+const PORT = process.env.BACKEND_PORT || (PROTOCOL === 'https' ? '8443' : '8000');
+const HEALTH_URL = `${PROTOCOL}://${HOST}:${PORT}/health`;
 
 function findExecutable(candidates) {
   for (const candidate of candidates) {
@@ -35,18 +56,51 @@ function findExecutable(candidates) {
   return null;
 }
 
-async function isBackendHealthy() {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1500);
-    const response = await fetch(HEALTH_URL, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!response.ok) return false;
-    const body = await response.json();
-    return body && body.status === 'ok';
-  } catch {
-    return false;
-  }
+function isBackendHealthy() {
+  return new Promise((resolve) => {
+    const isHttps = PROTOCOL === 'https';
+    const transport = isHttps ? https : http;
+    const ca =
+      isHttps && SSL_CERTFILE && fs.existsSync(SSL_CERTFILE)
+        ? fs.readFileSync(SSL_CERTFILE)
+        : undefined;
+
+    const req = transport.get(
+      HEALTH_URL,
+      {
+        timeout: 1500,
+        ...(isHttps ? { ca, rejectUnauthorized: Boolean(ca) } : {}),
+      },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.resume();
+          resolve(false);
+          return;
+        }
+        let raw = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          raw += chunk;
+        });
+        res.on('end', () => {
+          try {
+            const body = JSON.parse(raw);
+            resolve(Boolean(body && body.status === 'ok'));
+          } catch {
+            resolve(false);
+          }
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on('error', () => {
+      resolve(false);
+    });
+  });
 }
 
 async function main() {
@@ -55,9 +109,9 @@ async function main() {
     process.exit(1);
   }
 
-  // If the developer already has the local FastAPI backend running on this host/port,
-  // keep this launcher alive cleanly so start-server-and-test can run the suite
-  // without colliding on EADDRINUSE or killing the developer's running server.
+  // If the developer or Docker Compose already has the local FastAPI backend running
+  // on this host/port, keep this launcher alive cleanly so start-server-and-test can
+  // run the suite without colliding on EADDRINUSE or killing the running server.
   if (await isBackendHealthy()) {
     console.log(`[start-backend] Reusing running FastAPI server at ${HEALTH_URL}`);
     const keepAlive = setInterval(() => {}, 60_000);
@@ -81,6 +135,11 @@ async function main() {
     isWin ? path.join(process.env.LOCALAPPDATA || '', 'Programs', 'uv', uvName) : '',
   ]);
 
+  const tlsArgs =
+    PROTOCOL === 'https' && HAS_TLS_CERTS
+      ? ['--ssl-certfile', SSL_CERTFILE, '--ssl-keyfile', SSL_KEYFILE]
+      : [];
+
   let command;
   let args;
   let cwd = FRONTEND_DIR;
@@ -101,6 +160,7 @@ async function main() {
       PORT,
       '--workers',
       '1',
+      ...tlsArgs,
     ];
   } else {
     const venvUvicorn = isWin
@@ -109,7 +169,7 @@ async function main() {
 
     if (!fs.existsSync(venvUvicorn)) {
       console.error(
-        `[start-backend] Could not find "uv" on PATH or "${venvUvicorn}". Install uv or create the backend .venv first.`
+        `[start-backend] Could not find "uv" on PATH or "${venvUvicorn}". Install uv, start Docker Compose (docker compose up -d), or create the backend .venv first.`
       );
       process.exit(1);
     }
@@ -125,6 +185,7 @@ async function main() {
       PORT,
       '--workers',
       '1',
+      ...tlsArgs,
     ];
     cwd = BACKEND_DIR;
   }

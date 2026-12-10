@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Login */
+        post: operations["login_api_v1_auth_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/channels": {
         parameters: {
             query?: never;
@@ -72,14 +89,124 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/actuators/ac-threshold": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Ac Threshold */
+        get: operations["get_ac_threshold_api_v1_actuators_ac_threshold_get"];
+        put?: never;
+        /** Set Ac Threshold */
+        post: operations["set_ac_threshold_api_v1_actuators_ac_threshold_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @enum {string} */
+        AcConfigStatus: "idle" | "sent" | "applied" | "rejected";
+        /** AcThresholdPayload */
+        AcThresholdPayload: {
+            /** Threshold C */
+            threshold_c: number;
+        };
+        /** AcThresholdStatus */
+        AcThresholdStatus: {
+            status: components["schemas"]["AcConfigStatus"];
+            /** Command Id */
+            command_id: number | null;
+            /** Requested Threshold C */
+            requested_threshold_c: number | null;
+            /** Applied Threshold C */
+            applied_threshold_c: number | null;
+            /** Device Min C */
+            device_min_c: number;
+            /** Device Max C */
+            device_max_c: number;
+            /** Sent At */
+            sent_at: string | null;
+            /** Confirmed At */
+            confirmed_at: string | null;
+            /** Device Entry Id */
+            device_entry_id: number | null;
+        };
+        /** Channel */
+        Channel: {
+            /** Name */
+            name: string;
+            /** Fields */
+            fields: {
+                [key: string]: components["schemas"]["FieldMetadata"];
+            };
+            /** Channel Id */
+            channel_id: number;
+        };
+        /** FieldMetadata */
+        FieldMetadata: {
+            /** Name */
+            name: string;
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "float" | "integer";
+            /** Unit */
+            unit?: string;
+            /** States */
+            states?: {
+                [key: string]: string;
+            };
+        };
+        FieldValue: number | string | null;
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** LoginPayload */
+        LoginPayload: {
+            /** Username */
+            username: string;
+            /** Password */
+            password: string;
+        };
+        /** Reading */
+        Reading: {
+            /** Channel Id */
+            channel_id: number;
+            /** Fields */
+            fields: {
+                [key: string]: components["schemas"]["FieldValue"];
+            };
+            /** Entry Id */
+            entry_id?: number;
+            /** Created At */
+            created_at?: string;
+        };
+        /** @enum {string} */
+        Role: "viewer" | "operator";
+        /** TokenResponse */
+        TokenResponse: {
+            /** Access Token */
+            access_token: string;
+            /**
+             * Token Type
+             * @constant
+             */
+            token_type: "bearer";
+            /** Expires In */
+            expires_in: number;
+            role: components["schemas"]["Role"];
+            /** Username */
+            username: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -118,7 +245,42 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": {
+                        [key: string]: string;
+                    };
+                };
+            };
+        };
+    };
+    login_api_v1_auth_login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -138,7 +300,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["Channel"][];
                 };
             };
         };
@@ -165,7 +327,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["Reading"][];
                 };
             };
             /** @description Validation Error */
@@ -196,7 +358,60 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["Reading"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_ac_threshold_api_v1_actuators_ac_threshold_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcThresholdStatus"];
+                };
+            };
+        };
+    };
+    set_ac_threshold_api_v1_actuators_ac_threshold_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcThresholdPayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcThresholdStatus"];
                 };
             };
             /** @description Validation Error */

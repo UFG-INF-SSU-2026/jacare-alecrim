@@ -1,8 +1,8 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Jacar\u00e9 Alecrim",
-    "description": "API de leitura dos sensores e atuadores. Teste /health e /api/v1/channels sem credenciais. Para consultar canais privados, configure as Read API Keys no .env. WebSocket dispon\u00edvel em /api/v1/ws/readings; teste com um cliente WebSocket.",
+    "title": "Jacaré Alecrim",
+    "description": "API autenticada (Bearer + RBAC) dos sensores e atuadores com suporte a HTTPS/WSS. Autentique em POST /api/v1/auth/login (papéis viewer e operator). WebSocket disponível em /api/v1/ws/readings?token=<token>.",
     "version": "0.1.0"
   },
   "paths": {
@@ -15,7 +15,51 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object",
+                  "title": "Response Health Health Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "summary": "Login",
+        "operationId": "login_api_v1_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -31,17 +75,33 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Channel"
+                  },
+                  "type": "array",
+                  "title": "Response Channels Api V1 Channels Get"
+                }
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/api/v1/channels/{channel_id}/readings": {
       "get": {
         "summary": "Readings",
         "operationId": "readings_api_v1_channels__channel_id__readings_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "channel_id",
@@ -106,7 +166,7 @@
               "anyOf": [
                 {
                   "type": "integer",
-                  "maximum": 3,
+                  "maximum": 6,
                   "minimum": 1
                 },
                 {
@@ -122,7 +182,13 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Reading"
+                  },
+                  "title": "Response Readings Api V1 Channels  Channel Id  Readings Get"
+                }
               }
             }
           },
@@ -143,6 +209,11 @@
       "get": {
         "summary": "Latest",
         "operationId": "latest_api_v1_channels__channel_id__latest_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "parameters": [
           {
             "name": "channel_id",
@@ -159,7 +230,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Reading"
+                }
               }
             }
           },
@@ -175,10 +248,267 @@
           }
         }
       }
+    },
+    "/api/v1/actuators/ac-threshold": {
+      "get": {
+        "summary": "Get Ac Threshold",
+        "operationId": "get_ac_threshold_api_v1_actuators_ac_threshold_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcThresholdStatus"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Set Ac Threshold",
+        "operationId": "set_ac_threshold_api_v1_actuators_ac_threshold_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcThresholdPayload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcThresholdStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
     "schemas": {
+      "AcConfigStatus": {
+        "type": "string",
+        "enum": [
+          "idle",
+          "sent",
+          "applied",
+          "rejected"
+        ]
+      },
+      "AcThresholdPayload": {
+        "properties": {
+          "threshold_c": {
+            "type": "number",
+            "maximum": 80,
+            "minimum": -40,
+            "title": "Threshold C"
+          }
+        },
+        "type": "object",
+        "required": [
+          "threshold_c"
+        ],
+        "title": "AcThresholdPayload"
+      },
+      "AcThresholdStatus": {
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/AcConfigStatus"
+          },
+          "command_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command Id"
+          },
+          "requested_threshold_c": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Threshold C"
+          },
+          "applied_threshold_c": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied Threshold C"
+          },
+          "device_min_c": {
+            "type": "number",
+            "title": "Device Min C"
+          },
+          "device_max_c": {
+            "type": "number",
+            "title": "Device Max C"
+          },
+          "sent_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sent At"
+          },
+          "confirmed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed At"
+          },
+          "device_entry_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Entry Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "command_id",
+          "requested_threshold_c",
+          "applied_threshold_c",
+          "device_min_c",
+          "device_max_c",
+          "sent_at",
+          "confirmed_at",
+          "device_entry_id"
+        ],
+        "title": "AcThresholdStatus"
+      },
+      "Channel": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "fields": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FieldMetadata"
+            },
+            "type": "object",
+            "title": "Fields"
+          },
+          "channel_id": {
+            "type": "integer",
+            "title": "Channel Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "fields",
+          "channel_id"
+        ],
+        "title": "Channel"
+      },
+      "FieldMetadata": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "float",
+              "integer"
+            ],
+            "title": "Type"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "states": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "States"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "type"
+        ],
+        "title": "FieldMetadata"
+      },
+      "FieldValue": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -191,6 +521,93 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "LoginPayload": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "password": {
+            "type": "string",
+            "title": "Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "LoginPayload"
+      },
+      "Reading": {
+        "properties": {
+          "channel_id": {
+            "type": "integer",
+            "title": "Channel Id"
+          },
+          "fields": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FieldValue"
+            },
+            "type": "object",
+            "title": "Fields"
+          },
+          "entry_id": {
+            "type": "integer",
+            "title": "Entry Id"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "channel_id",
+          "fields"
+        ],
+        "title": "Reading"
+      },
+      "Role": {
+        "type": "string",
+        "enum": [
+          "viewer",
+          "operator"
+        ]
+      },
+      "TokenResponse": {
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "title": "Access Token"
+          },
+          "token_type": {
+            "type": "string",
+            "const": "bearer",
+            "title": "Token Type"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          }
+        },
+        "type": "object",
+        "required": [
+          "access_token",
+          "token_type",
+          "expires_in",
+          "role",
+          "username"
+        ],
+        "title": "TokenResponse"
       },
       "ValidationError": {
         "properties": {
@@ -231,6 +648,12 @@
           "type"
         ],
         "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "type": "http",
+        "scheme": "bearer"
       }
     }
   }
