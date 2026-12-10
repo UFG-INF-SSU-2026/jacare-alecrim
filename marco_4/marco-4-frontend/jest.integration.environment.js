@@ -25,6 +25,9 @@ class IntegrationTestEnvironment extends ReactNativeEnvironment {
       Headers: globalThis.Headers,
       AbortController: globalThis.AbortController,
       AbortSignal: globalThis.AbortSignal,
+      WebSocket: globalThis.WebSocket,
+      CloseEvent: globalThis.CloseEvent,
+      MessageEvent: globalThis.MessageEvent,
     };
 
     const rawSetTimeout = this.global.setTimeout;

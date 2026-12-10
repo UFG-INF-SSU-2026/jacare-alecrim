@@ -59,7 +59,7 @@
     "test": "jest --passWithNoTests",
     "start:backend": "node ./scripts/start-backend.js",
     "test:integration:jest": "jest --config jest.integration.config.js --runInBand",
-    "test:integration": "start-server-and-test start:backend http-get://127.0.0.1:8000/health test:integration:jest",
+    "test:integration": "node ./scripts/run-integration.js",
     "generate:api": "openapi-typescript docs/openapi.json -o src/api/schema.d.ts"
   },
   "private": true

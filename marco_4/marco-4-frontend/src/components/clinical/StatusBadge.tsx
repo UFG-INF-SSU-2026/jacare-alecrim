@@ -27,25 +27,35 @@ export function StatusBadge({
   return (
     <View
       testID={testID}
-      className="flex-row items-center gap-1.5 self-start px-2.5 py-1 border"
       style={[
         continuousRadius('sm'),
         {
+          flexDirection: 'row',
+          alignItems: 'center',
+          alignSelf: 'flex-start',
+          gap: 6,
+          paddingHorizontal: 10,
+          paddingVertical: 4,
+          borderWidth: 1,
           backgroundColor: solid ? palette.solid : palette.bg,
           borderColor: solid ? palette.solid : palette.border,
         },
       ]}>
       <View
-        className="h-2 w-2 rounded-full"
         style={{
+          height: 8,
+          width: 8,
+          borderRadius: 9999,
           backgroundColor: solid ? palette.onSolid : palette.solid,
         }}
       />
       <Text
-        className="tabular-nums"
         style={[
           typography.label,
-          { color: solid ? palette.onSolid : palette.fg },
+          {
+            fontVariant: ['tabular-nums'],
+            color: solid ? palette.onSolid : palette.fg,
+          },
         ]}>
         {label}
       </Text>

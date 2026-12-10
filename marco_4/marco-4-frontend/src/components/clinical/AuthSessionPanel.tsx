@@ -308,11 +308,12 @@ export function AuthSessionPanel({
               autoCapitalize="none"
               autoCorrect={false}
               editable={!isSubmitting}
-              className="border px-3"
+              className="border px-3 min-w-0"
               style={[
                 continuousRadius('sm'),
                 typography.body,
                 {
+                  minWidth: 0,
                   minHeight: touchTarget.minHeight,
                   backgroundColor: colors.surfaceMuted,
                   borderColor: colors.borderStrong,
@@ -342,11 +343,12 @@ export function AuthSessionPanel({
               autoCorrect={false}
               editable={!isSubmitting}
               onSubmitEditing={handleSubmit}
-              className="border px-3"
+              className="border px-3 min-w-0"
               style={[
                 continuousRadius('sm'),
                 typography.body,
                 {
+                  minWidth: 0,
                   minHeight: touchTarget.minHeight,
                   backgroundColor: colors.surfaceMuted,
                   borderColor: colors.borderStrong,

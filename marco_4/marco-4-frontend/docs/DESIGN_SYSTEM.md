@@ -2,34 +2,38 @@
 
 A clinical telemetry interface specification for **Enfermaria Inteligente**, a universal Expo (iOS, Android, Web) application monitoring private hospital ward room **`quarto-204`** and hospitalized patient **`paciente-leito-A`**.
 
-Built for **nurses**, **physicians**, and **hospital hygiene staff** who require rapid anomaly detection, zero numerical jitter during live updates, low cognitive load under 12-hour shifts, and sleep-safe bedside operation.
+Built for **nurses**, **physicians**, and **hospital hygiene staff** who require rapid anomaly detection, honest data provenance, role-safe actuator control, zero numerical jitter during live updates, low cognitive load under 12-hour shifts, and sleep-safe bedside operation.
 
 ---
 
 ## 1. Visual Direction & Clinical Principles
 
 ### Aesthetic Point of View: Precision Clinical Instrument
-Inspired by Swiss bedside physiological monitors (Dräger, Nihon Kohden) translated into calm modern typography. Instead of wrapping every metric in identical shadowed SaaS cards, the interface separates **primary telemetry bays** (hairline-framed instrument panels with a 3px semantic status rail that activates *only* on Warning/Critical/Active states) from **grouped operational strips** (actuators, hygiene tickets, and chronological clinical events separated by 1px clinical hairlines).
+Inspired by Swiss bedside physiological monitors (Dräger, Nihon Kohden) translated into calm modern typography. Instead of wrapping every metric in identical shadowed SaaS cards, the interface separates **primary telemetry bays** (hairline-framed instrument panels with a semantic status rail that activates *only* on Warning/Critical/Active states) from **grouped operational strips** (confirmed ESP32 relays, remote AC threshold control, app-calculated alerts, and chronological clinical events separated by 1px clinical hairlines).
 
 ### Core Design Principles
 1. **Color Means Status, Never Decoration:** Neutral surfaces stay quiet (`#F3F5F7` / `#FFFFFF` in Daylight; `#0B121B` / `#131E2B` in Night Rest). High-chroma colors appear exclusively to encode clinical state (`Normal`, `Warning`, `Critical`, `Stale`, or `Actuator Active`) aligned with IEC 60601-1-8 alarm hierarchies.
-2. **Zero Horizontal Jitter (`tabular-nums`):** Every live physiological value, environmental reading, sliding-window average, timestamp, `seq_id`, and chart axis enforces fixed-width tabular figures (`fontVariant: ['tabular-nums']` / CSS `font-variant-numeric: tabular-nums`).
+2. **Zero Horizontal Jitter (`tabular-nums`):** Every live physiological value, environmental reading, sliding-window average, timestamp, `seq_id`, command ID, and chart axis enforces fixed-width tabular figures (`fontVariant: ['tabular-nums']` / CSS `font-variant-numeric: tabular-nums`).
 3. **Circadian Respect:** Bedside devices automatically shift from **Daylight Clinical Mode** to low-glare **Night Rest Mode** (`Contexto: Repouso`) when ambient illuminance drops below `30 lux`, replacing cool white light with deep nocturnal navy and warm parchment/amber tones that protect patient melatonin cycles.
-4. **Honest Telemetry & Watermark Clarity:** Stale or missing sensor readings (including DHT `NaN` values preserved by the backend normalizer or timestamps older than the event-time watermark) are rendered in neutral muted slate (`stale`) — never masked as `Normal` emerald.
-5. **Restraint in Motion & Chrome:** No decorative card entrance animations, no ALL-CAPS tracked eyebrows, and no generic gradients. Motion is reserved for calm circadian transitions (`350ms`), direct user actions (`150ms`), and an unacknowledged critical alarm indicator (honoring `prefers-reduced-motion`).
+4. **Honest Telemetry & Explicit Provenance:** Every metric and actuator explicitly declares whether it is **`Ao vivo`** (`live`), **`Última leitura · HH:mm:ss`** (`cached`), **`Indisponível`** (`unavailable`), or **`Simulado`** (`simulated`). Missing or `"nan"` sensor values render as `--` in neutral muted slate — never masked as `Normal` emerald or fabricated defaults.
+5. **Physical vs. App-Calculated Separation:** Confirmed physical ESP32 relays (`Canal 3540202`, `field1..field3`) are visually isolated from local app-calculated recommendations (`Ações/Alertas calculados no App (não confirmados pelo ESP32)`), and remote AC commands explicitly distinguish **`sent`** (pending confirmation) from **`applied`** and **`rejected`**.
+6. **Restraint in Motion & Chrome:** No decorative card entrance animations, no ALL-CAPS tracked eyebrows, and no generic gradients. Motion is reserved for calm circadian transitions (`350ms`), direct user actions (`150ms`), and an unacknowledged critical alarm indicator (honoring `prefers-reduced-motion`).
 
 ---
 
-## 2. Backend & Clinical Domain Mapping
+## 2. Backend, TLS & Unified Threshold Mapping
 
-The UI consumes the FastAPI backend (`docs/openapi.json` — *Jacaré Alecrim*) via `EXPO_PUBLIC_API_URL` and evaluates clinical stream rules in Event Time (`tempoEvento` / `created_at`) after deduplicating by `seq_id` / `entry_id`:
+The UI consumes the authenticated HTTPS/WSS FastAPI backend (`docs/openapi.json` — *Jacaré Alecrim*) at `EXPO_PUBLIC_API_URL` (default `https://localhost:8443`, `wss://localhost:8443/api/v1/ws/readings?token=<access_token>`). Local TLS certificates in `../certs/cert.pem` & `../certs/key.pem` are generated via `docker compose up -d` (`cert-init`) or `bash ../scripts/generate_certs.sh` + `mkcert -install`, and Metro Web dev routes cross-origin REST calls through `/api-proxy` (`metro.config.js`) trusting `../certs/cert.pem`.
 
-| Domain Group | Backend Channel / Stream | Monitored Signals | Clinical / Operational Rule | Target Role |
+All thresholds live in [`src/domain/thresholds.ts`](../src/domain/thresholds.ts) as the single source of truth aligned with `../wokwi/ESP32_Sensores/src/main.cpp`, `../wokwi/ESP32_Atuadores/src/main.cpp`, and `../backend/src/constants.py`:
+
+| Domain Group | Backend Channel / Origin | Monitored Signals | Firmware / Protocol Rule | Clinical App UI Rule (`thresholds.ts`) |
 |---|---|---|---|---|
-| **Patient Vitals (`paciente-leito-A`)** | `LeituraSpO2` & Heart Rate stream | SpO2 (`%`), Heart Rate (`bpm`) | **Normal:** SpO2 `>= 95%`<br>**Warning:** SpO2 `90% – 94%`<br>**Critical:** 30s sliding-window avg `< 90%` → `painel_enfermagem` (`acionar_emergencia`) | Nurses, Physicians |
-| **Room Climate (`quarto-204`)** | Channel `3499366` (*Sensores*) & `LeituraQualidadeAr` | CO2 (`ppm`), Temperature (`°C`, `field1`), Humidity (`%`, `field2`), Flammable Gas / Odor (`PPM`, `field3`) | **Normal:** CO2 `<= 1000 ppm`<br>**Warning:** CO2 `850 – 1000 ppm` (pre-threshold advisory)<br>**Critical:** 5m sliding-window avg `> 1000 ppm` → `ar_condicionado_quarto` (`aumentar_exaustao`) + hygiene alert | Hygiene Staff, Nurses |
-| **Room Actuators (`quarto-204`)** | Channel `3540202` (*Atuadores*) | Air Conditioner (`field1`), Humidifier (`field2`), Ventilation (`field3`), Nursing Call Panel (`painel_enfermagem`) | Binary operational states: `0 = desligado`, `1 = ligado` (active state uses operational accent, not alarm red unless emergency call panel is active) | Hygiene Staff, Nurses |
-| **Bedside Circadian Context** | Mobile `expo-sensors` (`LightSensor`, `Accelerometer`) + Web Simulator | Illuminance (`lux`), Device motion / shake | `< 30 lux` → Auto **Night Rest Mode** (`Contexto: Repouso`)<br>`> 250 lux` while in Night Rest → Sleep disturbance warning + `expo-haptics`<br>Shake / pick-up → Acknowledge non-critical climate/hygiene alerts | Bedside Nurses |
+| **Patient Vitals (`paciente-leito-A`)** | App-level (`Simulado`) | SpO2 (`%`), Heart Rate (`bpm`) | Not emitted by Wokwi ESP32 | **SpO2:** Normal `>= 95%`, Warning `90–94.99%`, Critical `< 90%` (30s avg → `acionar_emergencia`)<br>**HR:** Normal `60–100 bpm`, Warning `50–59 / 101–120`, Critical `< 50 / > 120` |
+| **CO2 Air Quality (`quarto-204`)** | App-level (`Simulado`) | CO2 (`ppm`) | Not emitted by Wokwi ESP32 | Normal `<= 800 ppm`, Warning `801–1000 ppm`, Critical `> 1000 ppm` (5m avg → `aumentar_exaustao`) |
+| **Room Climate & Gas (`quarto-204`)** | Canal `3499366` (`ESP32_Sensores` — `live`/`cached`/`unavailable`) | Temperature (`°C`, `field1`), Humidity (`%`, `field2`), Flammable Gas (`PPM`, `field3`) | Valid bounds: Temp `-40..80 °C`, Hum `0..100%`, Gas `0.1..100000 PPM` (window `5`) | **Temp:** Normal `20–24 °C`, Warning `18–27 °C`, Critical `< 18 / > 27 °C` (earlier ward comfort badge)<br>**Hum:** Normal `40–60%`, Warning `30–39.99 / 60.01–70%`, Critical `< 30 / > 70%`<br>**Gas:** Normal `<= 400 PPM`, Warning `400.01–2000 PPM`, Critical `> 2000 PPM` (matches ESP32 vent trigger) |
+| **Physical ESP32 Actuators (`quarto-204`)** | Canal `3540202` (`ESP32_Atuadores` — `live`/`cached`/`unavailable`) | AC (`field1`), Humidifier (`field2`), Ventilation (`field3`), Confirmed AC Limit (`field4`), Command ID (`field5`), Config Status (`field6`) | AC ON `t > limiteTempAC` (default `28.0 °C`, device `16.0–32.0 °C`, API protocol `-40.0..80.0 °C`); Humidifier ON `h < 40.0%`; Vent ON `ppm > 2000.0 PPM` | Binary relays (`0 = Desligado`, `1 = Ligado`, missing = `Indisponível`); AC remote control tracks `idle` → `sent` → `applied` (`field6=1`) / `rejected` (`field6=0`) |
+| **Bedside Circadian Context** | `expo-sensors` (`LightSensor`, `Accelerometer`) + Web Simulator | Illuminance (`lux`), Device motion / shake | `< 30 lux` → Night Rest, `>= 45 lux` → Daylight, `> 250 lux` in rest → Sleep warning | Circadian palette transition (`350ms`), haptic feedback, shake-to-acknowledge non-critical alerts |
 
 ---
 
@@ -38,35 +42,35 @@ The UI consumes the FastAPI backend (`docs/openapi.json` — *Jacaré Alecrim*) 
 All foreground/background pairings meet **WCAG 2.1 AA (>= 4.5:1)**; primary vital readouts exceed **AAA (>= 12:1)** in both modes.
 
 ### 3.1 Daylight Clinical Mode (`mode: 'daylight'`)
-Optimized for bright hospital fluorescent lighting (400–600 lux) on nursing station monitors and daytime handheld rounds. Uses cool-neutral surgical mist (`#F3F5F7`) as canvas so elevated white instrument bays stand out cleanly without blurry drop shadows.
+Optimized for bright hospital fluorescent lighting (400–600 lux) on nursing station monitors and daytime handheld rounds.
 
 | Token | Hex | Role |
 |---|---|---|
 | `canvas` | `#F3F5F7` | App background / nursing workstation desk surface |
 | `surface` | `#FFFFFF` | Primary telemetry bay & grouped list background |
 | `surfaceElevated` | `#FFFFFF` | Popovers, floating Web Sensor Simulator bar, emergency banners |
-| `surfaceMuted` | `#E9EEF3` | Chart plot well, inactive actuator chip, code/ID pill |
+| `surfaceMuted` | `#E9EEF3` | Chart plot well, inactive actuator chip, `Simulado` badge, code/ID pill |
 | `border` | `#D8E0E8` | 1px instrument bay hairline |
-| `borderStrong` | `#B8C5D2` | Focused input, table header rule, active control outline |
+| `borderStrong` | `#B8C5D2` | Focused input, section divider, active control outline |
 | `textPrimary` | `#0F1C26` | Vital numbers, headings, primary clinical copy (16.9:1 on `#FFFFFF`) |
 | `textSecondary` | `#475B6B` | Units, labels, secondary metadata (6.9:1 on `#FFFFFF`) |
 | `textMuted` | `#5C6F7E` | Watermark timestamps, axis ticks, inactive captions (5.1:1 on `#FFFFFF`) |
 | `accent` | `#0B6E75` | Primary clinical interactive accent (surgical scrub teal; distinct from alarms) |
-| `accentSoft` | `#E6F3F4` | Tinted background for active filter/tab or active operational actuator |
-| `accentOnSolid` | `#FFFFFF` | Text/icons on solid `accent` surfaces |
+| `accentSoft` | `#E6F3F4` | Tinted background for active filter/tab, selected RBAC preset, or active actuator |
+| `accentOnSolid` | `#FFFFFF` | Text/icons on solid `accent` buttons (`Entrar`, `Aplicar limite do ar-condicionado`) |
 
 ### 3.2 Night Rest Mode (`mode: 'nightRest'`)
-Engaged automatically when `LightSensor` detects **`< 30 lux`** (with hysteresis back to Daylight at `>= 45 lux` to prevent flicker near doorways, unless overridden manually). Reduces short-wavelength blue emission with deep nocturnal navy surfaces and warm parchment/amber accents so dark-adapted nurses can read vitals without waking `paciente-leito-A`.
+Engaged automatically when `LightSensor` detects **`< 30 lux`** (with hysteresis back to Daylight at `>= 45 lux`).
 
 | Token | Hex | Role |
 |---|---|---|
-| `canvas` | `#0B121B` | Low-glare nocturnal navy canvas (avoids OLED pure-black smearing) |
+| `canvas` | `#0B121B` | Low-glare nocturnal navy canvas |
 | `surface` | `#131E2B` | Primary telemetry bay & grouped operational surface |
 | `surfaceElevated` | `#1A2838` | Overlays, floating simulator bar, sleep-disturbance notice |
-| `surfaceMuted` | `#0F1824` | Chart plot well, recessed metadata well, inactive actuator pill |
+| `surfaceMuted` | `#0F1824` | Chart plot well, recessed metadata well, `Simulado` pill |
 | `border` | `#233345` | Subtle 1px instrument bay hairline |
 | `borderStrong` | `#354B63` | Focused input and active structural dividers |
-| `textPrimary` | `#EAE2D3` | Warm parchment-ivory text (12.8:1 on `#131E2B`, low blue glare) |
+| `textPrimary` | `#EAE2D3` | Warm parchment-ivory text (12.8:1 on `#131E2B`) |
 | `textSecondary` | `#A3B0BD` | Units, labels, secondary clinical descriptions (7.4:1 on `#131E2B`) |
 | `textMuted` | `#7E8E9E` | Axis ticks, event timestamps, `seq_id` counters (4.8:1 on `#131E2B`) |
 | `accent` | `#E0A458` | Warm bedside amber-ochre interactive/operational accent |
@@ -75,15 +79,15 @@ Engaged automatically when `LightSensor` detects **`< 30 lux`** (with hysteresis
 
 ### 3.3 Semantic Alert & Telemetry Status Colors
 
-Every status token defines 5 coordinated roles: `fg` (text/icon), `bg` (subtle tint), `border` (1px hairline / 3px status rail), `solid` (high-priority banner/badge fill), and `onSolid` (text over `solid`).
+Every status token defines 5 coordinated roles: `fg`, `bg`, `border`, `solid`, and `onSolid`.
 
 | Semantic Status | Clinical Meaning | Daylight (`fg` / `bg` / `border` / `solid`) | Night Rest (`fg` / `bg` / `border` / `solid`) |
 |---|---|---|---|
-| **`normal`** | SpO2 `>= 95%`, CO2 `<= 850 ppm`, fresh stream | `#0E7454` / `#E6F4EF` / `#9AD7C1` / `#0E7454` | `#45C49B` / `#102924` / `#1F5445` / `#16795A` |
-| **`warning`** | SpO2 `90–94%`, CO2 `851–1000 ppm`, Night light spike `> 250 lux` | `#9A4A06` / `#FEF4E5` / `#EFC072` / `#A44D04` | `#F2B441` / `#2B200F` / `#6E4E18` / `#C97A10` |
-| **`critical`** | SpO2 30s avg `< 90%` (`acionar_emergencia`), CO2 5m avg `> 1000 ppm` (`aumentar_exaustao`) | `#B41E22` / `#FDECEC` / `#F0A3A5` / `#C62828` | `#F87171` / `#2F1418` / `#85252B` / `#C82834` |
-| **`stale`** | Telemetry older than watermark, missing/`NaN` reading, disconnected API | `#4E5A68` / `#ECEFF3` / `#C4CDD8` / `#5B6776` | `#94A3B8` / `#19222E` / `#374659` / `#475569` |
-| **`actuatorActive`** | Room AC, Humidifier, or Exhaust running (`state === 1`) | `#0B6E75` / `#E6F3F4` / `#93CDD1` / `#0B6E75` | `#E0A458` / `#282015` / `#6B5028` / `#C88B3E` |
+| **`normal`** | SpO2 `>= 95%`, CO2 `<= 800 ppm`, `Ao vivo` provenance, AC `Aplicado` | `#0E7454` / `#E6F4EF` / `#9AD7C1` / `#0E7454` | `#45C49B` / `#102924` / `#1F5445` / `#16795A` |
+| **`warning`** | SpO2 `90–94%`, CO2 `801–1000 ppm`, `Última leitura` cache, AC `Aguardando ESP32` (`sent`), `viewer` RBAC notice | `#9A4A06` / `#FEF4E5` / `#EFC072` / `#A44D04` | `#F2B441` / `#2B200F` / `#6E4E18` / `#C97A10` |
+| **`critical`** | SpO2 `< 90%` (30s avg), CO2 `> 1000 ppm` (5m avg), AC `Rejeitado`, `401`/`403`/`422` errors | `#B41E22` / `#FDECEC` / `#F0A3A5` / `#C62828` | `#F87171` / `#2F1418` / `#85252B` / `#C82834` |
+| **`stale`** | `Indisponível` reading, unauthenticated state, AC `Em espera` (`idle`), offline API | `#4E5A68` / `#ECEFF3` / `#C4CDD8` / `#5B6776` | `#94A3B8` / `#19222E` / `#374659` / `#475569` |
+| **`actuatorActive`** | Physical ESP32 relay ON (`state === 1`), `operator` session badge | `#0B6E75` / `#E6F3F4` / `#93CDD1` / `#0B6E75` | `#E0A458` / `#282015` / `#6B5028` / `#C88B3E` |
 
 ### 3.4 Chart Series Palette (`react-native-gifted-charts` + `react-native-svg`)
 
@@ -99,140 +103,80 @@ Every status token defines 5 coordinated roles: `fg` (text/icon), `bg` (subtle t
 
 ## 4. Typography & Tabular Numerals
 
-### 4.1 Font Families
-Two clear functional voices — never mix decorative serifs into live clinical panels:
-- **Clinical Sans (UI, headings, copy, numerals):** Platform-native precision sans (`SF Pro Text` / `system-ui` on iOS, `Roboto` on Android, `Inter, ui-sans-serif, system-ui, sans-serif` on Web).
-- **Telemetry Monospace (IDs, timestamps, event codes):** `ui-monospace` / `SF Mono` on iOS, `monospace` on Android, `ui-monospace, SFMono-Regular, Menlo, Consolas, monospace` on Web. Used *only* for machine identifiers (`quarto-204`, `paciente-leito-A`, `seq_id`, `3499366`, `acionar_emergencia`, `HH:mm:ss`).
+- **Clinical Sans:** Platform-native precision sans (`SF Pro Text` / `Roboto` / `Inter, system-ui`).
+- **Telemetry Monospace:** `ui-monospace` / `SF Mono` / `monospace` used strictly for identifiers (`quarto-204`, `paciente-leito-A`, `Canal 3499366`, `field4`, `#401`, `seq_id`, `HH:mm:ss`, `acionar_emergencia`).
+- **Mandatory `tabular-nums`:** Applied to all vital values, climate figures, AC temperature limits, timestamps, and chart axes.
+- **Sentence case everywhere:** No tracked ALL-CAPS headers; plain clinical Portuguese labels throughout.
 
-### 4.2 Mandatory `tabular-nums` Rule
-Every numeric telemetry component MUST apply `tabularNumsStyle` (`fontVariant: ['tabular-nums']` in React Native; `font-variant-numeric: tabular-nums` in NativeWind/Web via `.tabular-nums`):
-- Primary & secondary vital readouts (`98%`, `74 bpm`, `642 ppm`, `22.4 °C`, `51%`, `18 lx`)
-- Sliding-window averages (`Média 30s: 96.4%`, `Média 5m: 710 ppm`)
-- Event-time timestamps (`23:51:04`, `há 4s`) and deduplication counts (`seq_id #412`, `3 duplicados`)
-- Chart Y-axis ticks, X-axis timestamps, and tooltip readouts
-
-### 4.3 Type Scale & Writing Rules
-- **Sentence case everywhere.** Never use tracked-out ALL-CAPS eyebrows (`PATIENT VITALS`). Write plain clinical Portuguese labels (`Saturação de oxigênio`, `Qualidade do ar`, `Atuadores do quarto`).
-- **Dynamic Type:** Never set `allowFontScaling={false}` globally. Use `minHeight` and vertical padding so enlarged accessibility fonts reflow gracefully.
-- **Line length:** Cap clinical descriptions and event details at `<= 72ch` on wide nursing monitors.
-
-| Style Token | Size / Line Height | Weight | Tracking | Tabular Nums | Usage |
-|---|---|---|---|---|---|
-| `vitalHero` | `44 / 48` | `700` | `-1.0` | **Required** | Primary SpO2 (`%`) & CO2 (`ppm`) live figures |
-| `vitalPrimary` | `32 / 36` | `700` | `-0.6` | **Required** | Heart Rate (`bpm`), Temperature (`°C`), Humidity (`%`) |
-| `vitalSecondary` | `20 / 26` | `600` | `-0.2` | **Required** | Sliding-window averages, Odor/Gas index, Lux reading |
-| `screenTitle` | `22 / 28` | `600` | `-0.3` | Optional | Station header title (`Quarto 204`) |
-| `sectionTitle` | `17 / 24` | `600` | `-0.2` | Optional | Major bay titles (`Sinais vitais`, `Ambiente e salubridade`) |
-| `cardTitle` | `15 / 20` | `600` | `0` | Optional | Metric labels (`SpO2`, `Frequência cardíaca`, `Ar-condicionado`) |
-| `body` | `15 / 22` | `400` | `0` | Optional | Alert descriptions, clinical instructions, empty/error guidance |
-| `bodySmall` | `13 / 18` | `400` | `0` | Optional | Secondary actuator status, sliding-window rule notes |
-| `label` | `13 / 18` | `600` | `0` | Optional | Status pills, segmented control items, CTA buttons |
-| `caption` | `12 / 16` | `500` | `0` | **Required** | Watermark age, units, secondary stats |
-| `telemetryMeta` | `12 / 16` | `500` (Mono) | `0` | **Required** | `quarto-204`, `paciente-leito-A`, `seq_id`, timestamps |
-| `chartAxis` | `11 / 14` | `500` | `0` | **Required** | Chart X/Y axis ticks and threshold callouts |
-| `eventCode` | `12 / 16` | `600` (Mono) | `0` | **Required** | `acionar_emergencia`, `aumentar_exaustao`, channel IDs |
+| Style Token | Size / Line Height | Weight | Tabular Nums | Usage |
+|---|---|---|---|---|
+| `vitalHero` | `44 / 48` | `700` | **Required** | Primary SpO2 (`%`) & CO2 (`ppm`) live figures |
+| `vitalPrimary` | `32 / 36` | `700` | **Required** | Heart Rate (`bpm`), Temperature (`°C`), Humidity (`%`) |
+| `vitalSecondary` | `20 / 26` | `600` | **Required** | Sliding-window averages, confirmed AC limit (`28.0 °C`), AC numeric input, Lux reading |
+| `screenTitle` | `22 / 28` | `600` | Optional | Station header title (`Quarto 204`) |
+| `sectionTitle` | `17 / 24` | `600` | Optional | Major bay titles (`Sinais vitais`, `Atuadores ESP32 (Canal 3540202)`) |
+| `cardTitle` | `15 / 20` | `600` | Optional | Card & strip titles (`Controle do limite do ar-condicionado`, `Sessão autenticada`) |
+| `body` / `bodySmall` | `15 / 22`, `13 / 18` | `400` | Optional | Lifecycle explanations, RBAC notices, alert details |
+| `label` | `13 / 18` | `600` | Optional | Status pills, CTA buttons, preset chips |
+| `caption` / `telemetryMeta` | `12 / 16` | `500` | **Required** | Provenance badges, `field4..field6` metadata, timestamps |
+| `eventCode` | `12 / 16` | `600` (Mono) | **Required** | `acionar_emergencia`, `aumentar_exaustao`, channel IDs |
 
 ---
 
-## 5. Spatial Rhythm, Surfaces & Elevation
+## 5. New Clinical UI Component Patterns
 
-### 5.1 Spacing (4-Point Grid)
-Use `gap` over ad-hoc margins:
-- `xxs: 2` — Hairline nudges and tight unit-to-value pairing
-- `xs: 4` — Badge internal padding, label-to-value gap
-- `sm: 8` — Related telemetry metadata row gaps
-- `smd: 12` — Compact mobile bay padding & inner row spacing
-- `md: 16` — Default screen edge padding (mobile) and bay internal padding
-- `lg: 24` — Desktop workstation gutters and section rhythm
-- `xl: 32` — Major workstation band separation
-- `xxl: 48` — Empty-state vertical breathing room
+### 5.1 `AuthSessionPanel` (`src/components/clinical/AuthSessionPanel.tsx`)
+- **Unauthenticated / Switch-User Mode (`auth-login-panel`):**
+  - Header with `Não autenticado` (`stale`) or `Troca de perfil` (`actuatorActive`) status pill.
+  - Optional `warning` left-rail banner (`auth-prompt-reason`) surfaced automatically on `401` session expiry or `1008` WebSocket auth rejection.
+  - RBAC quick-fill username preset chips (`viewer · Somente leitura` and `operator · Leitura e controle`) that populate the username only (passwords are never hardcoded).
+  - Responsive two-column credential inputs (`minWidth: 0` for narrow viewports), inline `critical` left-rail error alert (`auth-error-alert`) displaying exact FastAPI `401`/`503` detail messages, and primary solid-`accent` **Entrar** button (`44px+` touch target).
+- **Authenticated Session Bar (`auth-session-bar`):**
+  - Compact horizontal strip showing **`Sessão autenticada`**, role `StatusBadge` (`viewer · Somente leitura` in `normal` or `operator · Leitura e controle` in `actuatorActive`), username/role/TTL metadata in `telemetryMeta`, and action buttons **`Trocar usuário / perfil`** (`auth-switch-user-btn`) and **`Sair`** (`auth-logout-btn`).
 
-**Touch targets:** All interactive controls (alert acknowledgment buttons, simulator presets, tab items, refresh controls) enforce a minimum `44px` height on iOS/Web and `48px` on Android.
+### 5.2 `ProvenanceBadge` (`src/components/clinical/ProvenanceBadge.tsx`)
+Compact bordered capsule with leading indicator geometry distinguishing hardware telemetry from simulated streams:
 
-### 5.2 Deliberate Corner Radius Hierarchy
-Pair every non-pill radius with `borderCurve: 'continuous'`:
-- `xs: 4` — Inline status rail endcaps, code/identifier tags
-- `sm: 6` — Compact status pills, actuator state badges, segmented options
-- `md: 10` — Telemetry instrument bays, chart containers, buttons
-- `lg: 14` — Critical alert banners, floating Web Sensor Simulator toolbar, sheets
-- `pill: 9999` — Live connection dots, circadian mode indicator capsules
+| Origin | Label | Indicator Shape | Semantic Palette |
+|---|---|---|---|
+| `'live'` | `Ao vivo` | Circular dot (`rounded-full`) | `status.normal` (emerald) |
+| `'cached'` | `Última leitura · HH:mm:ss` | Circular dot (`rounded-full`) | `status.warning` (amber) |
+| `'unavailable'` | `Indisponível` | Circular dot (`rounded-full`) | `status.stale` (slate) |
+| `'simulated'` | `Simulado` | Square marker (`6x6` sharp) | `surfaceMuted` / `borderStrong` / `textSecondary` |
 
-### 5.3 Elevation & Borders
-- **Flat Instrument Bays (`elevation: none`):** Separated by crisp `1px` `border` hairlines against `canvas`, keeping nursing monitors optically calm.
-- **Status Rail:** When a vital bay enters `warning` or `critical`, render a `3px` left accent border (`status[level].solid`) plus subtle `status[level].bg` header tint — never strobe the entire screen.
-- **Raised Surfaces (`shadows.raised` / `shadows.overlay`):** Used strictly for sticky critical emergency banners, floating Web Lux & Motion Simulator toolbar, and tooltips.
+- **`Simulado` badges** appear consistently on `VitalCard` (SpO2, Heart Rate), the CO2 block inside `EnvironmentCard`, `SpO2TrendChart`, `CO2TrendChart`, and the `Ações/Alertas calculados no App` section of `ActuatorStatusPanel`.
+
+### 5.3 `ActuatorStatusPanel` — Physical ESP32 vs. App-Calculated Actions (`src/components/clinical/ActuatorStatusPanel.tsx`)
+- **Primary Upper Bay (`esp32-actuators-section`):** White/surface background framed by `1px` hairlines. Renders **strictly** the 3 physical relays from `Canal 3540202` (`field1` Ar-condicionado, `field2` Umidificador, `field3` Ventilação) with per-row `ProvenanceBadge` and confirmed binary `StatusBadge` (`Ligado` / `Desligado` / `Indisponível`).
+- **Embedded Extension Slot (`ac-threshold-control-slot`):** Houses `AcThresholdControlCard` separated by a `1px` divider.
+- **Secondary Lower Bay (`app-calculated-actions-section`):** Visually separated by a `2px` stronger divider (`borderStrong` or `status.critical.border`) and recessed `surfaceMuted` background, explicitly titled **"Ações/Alertas calculados no App (não confirmados pelo ESP32)"** with a **`Simulado`** `ProvenanceBadge`, listing local clinical recommendations (`acionar_emergencia`, `aumentar_exaustao`) and nursing/hygiene tickets.
+
+### 5.4 `AcThresholdControlCard` (`src/components/clinical/AcThresholdControlCard.tsx`)
+- **Confirmed Device Readout (`ac-threshold-confirmed-readout`):** Recessed `surfaceMuted` summary displaying `Limite atual confirmado no ESP32` (`applied_threshold_c` in `vitalSecondary` tabular-nums), `Faixa recomendada do dispositivo` (`16.0 °C – 32.0 °C`), and raw `Canal 3540202` metadata (`field4`, `field5 (cmd)`, `field6`).
+- **Explicit Confirmation Lifecycle Banner (`ac-threshold-lifecycle-banner`):** Pure style-driven surface (`4px` left rail when active) cleanly transitioning across:
+  - `idle` (`stale` / neutral `surfaceMuted`): *"Nenhum comando pendente. Limite confirmado no dispositivo: ..."*
+  - `sent` (`warning` amber, badge `Aguardando ESP32`): *"Configuração enviada (`<requested> °C` · aguardando confirmação do ESP32)"* with sub-message preserving the last confirmed ESP32 limit (`applied_threshold_c`), command `#id`, and `sent_at` clock.
+  - `applied` (`normal` emerald, badge `Aplicado`): *"Configuração aplicada pelo dispositivo (`<applied> °C` às `<HH:mm:ss>`)"*.
+  - `rejected` (`critical` crimson solid badge `Rejeitado`): *"Configuração rejeitada pelo dispositivo (limite `<requested> °C` fora da faixa `16.0–32.0 °C`; mantido `<applied> °C`)"*.
+- **RBAC & Validation Affordances:**
+  - `viewer` role notice (`warning` rail): keeps submit enabled so presenters can trigger and display the live **`403 Forbidden`** error alert (`ac-threshold-error-alert` with solid `403 Forbidden` badge and `"Permissão insuficiente: requer papel operator"`).
+  - Non-blocking warnings for out-of-recommended-range (`< 16.0` or `> 32.0 °C`, allowing hardware rejection demos) and out-of-protocol (`< -40.0` or `> 80.0 °C`, allowing backend `422` validation demos).
+  - Responsive stepper row (`−` / `TextInput` with `flex: 1, minWidth: 0` / `+` with `flexShrink: 0` and `44px` minimum touch targets) verified zero-clipping down to `390x844` mobile viewports.
 
 ---
 
-## 6. Responsive Layout Architecture (Desktop Station → Handheld Phone)
+## 6. Spatial Rhythm & Responsive Layout Architecture
 
-Layouts adapt using `useWindowDimensions()` + `getResponsiveLayout(width)` so the exact same screens scale seamlessly from multi-monitor hospital nursing stations (`expo start --web`) to bedside phones (`expo start`).
+Layouts adapt via `useWindowDimensions()` + `getResponsiveLayout(width)`:
 
 | Tier | Width (`px`) | Target Device | Grid & Chrome |
 |---|---|---|---|
-| **`compact`** | `< 640` | Handheld phone (nurse pocket / bedside) | 1-column vertical scroll, `16px` screen padding, `12px` gap, pull-to-refresh (`RefreshControl`), compact sticky room header, tabbed/stacked charts (`200px` height), bottom tab inset. |
-| **`medium`** | `640 – 1023` | Bedside tablet / landscape phone | 2-column telemetry grid (Patient Vitals left, Room Climate right), `20px` padding, `16px` gap, full-width stacked charts (`220px` height), 2-column actuator strip. |
-| **`expanded`** | `1024 – 1399` | Nursing station laptop (`expo start --web`) | 12-column grid (`maxWidth: 1280`), `24px` padding, `20px` gap, top persistent station rail + inline Sensor Simulator bar, 2-up telemetry bays (`6 + 6`), side-by-side 30s SpO2 & 5m CO2 charts (`240px` height), 2-up Actuators (`5 cols`) + Event Feed (`7 cols`). |
-| **`wide`** | `>= 1400` | Wall monitor / dual-screen nursing station | 12-column grid (`maxWidth: 1440`), `32px` padding, `24px` gap, 3-column upper band (Patient Vitals `4` | Room Climate `4` | Actuators & Tickets `4`) and 2-column lower band (Dual Charts `7` | Chronological Clinical Event Feed `5`, `260px` chart height). |
+| **`compact`** | `< 640` (audited at `390x844`) | Handheld phone | 1-column vertical scroll, `16px` padding, `12px` gap, `RefreshControl`, `minWidth: 0` flex inputs preventing horizontal clipping, stacked charts (`200px`). |
+| **`medium`** | `640 – 1023` | Bedside tablet / landscape phone | 2-column vitals/environment grid, `20px` padding, `16px` gap, stacked charts (`220px`). |
+| **`expanded`** | `1024 – 1399` | Nursing station laptop | 12-column grid (`maxWidth: 1280`), `24px` padding, `20px` gap, side-by-side 7/5 telemetry & actuator bays, dual charts (`240px`). |
+| **`wide`** | `>= 1400` (audited at `1440x900`) | Wall monitor / nursing workstation | 12-column grid (`maxWidth: 1440`), `32px` padding, `24px` gap, side-by-side telemetry (`7`) + actuators/AC control/app actions (`5`) and side-by-side SpO2/CO2 charts (`260px`). |
 
-### Structural Wireframes
-
-#### Desktop Nursing Station (`expanded` / `wide` — `expo start --web`)
-```text
-+------------------------------------------------------------------------------------+
-| Quarto 204 | paciente-leito-A    [Normal]  Watermark: 23:51:04 (2s)  [Dia | 320lx] |
-+------------------------------------------------------------------------------------+
-| [!] Emergency Banner (renders ONLY on SpO2 30s avg < 90% or CO2 5m avg > 1000 ppm) |
-+-----------------------------------+------------------------------------------------+
-| Sinais vitais (paciente-leito-A)  | Ambiente e salubridade (quarto-204)            |
-| +---------------+---------------+ | +---------------+---------------+------------+ |
-| | SpO2      98% | FC     72 bpm | | | CO2   640 ppm | Temp   22.4°C | Umid  51%  | |
-| | Média 30s 97% | Normal        | | | Média 5m 665  | Gás     12ppm | Normal     | |
-| +---------------+---------------+ | +---------------+---------------+------------+ |
-+-----------------------------------+------------------------------------------------+
-| Tendência SpO2 (Janela 30s)       | Tendência CO2 (Janela 5m)                      |
-| 100% ───●───●──                   | 1200 --- --- --- Limite 1000 ppm               |
-|  90% --- --- --- Limite 90%       |  700 ───●───●──                                |
-+-----------------------------------+------------------------------------------------+
-| Atuadores e chamados              | Registro clínico e integridade do fluxo        |
-| • Ar-condicionado     [Ligado]    | 23:50:12  LeituraQualidadeAr  aumentar_exaustao|
-| • Umidificador        [Desligado] | 23:48:00  LeituraSpO2         Normalizado 96%  |
-| • Ventilação          [Ligado]    | Integridade: 0 duplicados (seq_id) · Ao vivo   |
-| • Painel enfermagem   [Em espera] |                                                |
-+-----------------------------------+------------------------------------------------+
-| [Web Sensor Simulator] Lux: [ 12 lx Repouso ] [ 320 lx Dia ] [ 310 lx Pico ] [Shake]|
-+------------------------------------------------------------------------------------+
-```
-
-#### Handheld Phone (`compact` — `expo start` on iOS/Android)
-```text
-+-----------------------------------+
-| Quarto 204 · paciente-leito-A     |
-| [Normal] · 23:51:04 · 14 lx Repouso|
-+-----------------------------------+
-| [!] Emergency / Sleep Alert (if)  |
-+-----------------------------------+
-| Sinais vitais                     |
-| SpO2          98%   Média 30s 97% |
-| Freq. cardíaca      72 bpm        |
-+-----------------------------------+
-| Ambiente do quarto                |
-| CO2          640 ppm  Média 5m 665|
-| Temp 22.4°C · Umid 51% · Gás 12ppm|
-+-----------------------------------+
-| Tendências  [ SpO2 30s | CO2 5m ] |
-| [ Interactive Chart - 200px ]     |
-+-----------------------------------+
-| Atuadores                         |
-| Ar-condicionado          [Ligado] |
-| Umidificador          [Desligado] |
-| Ventilação               [Ligado] |
-| Painel enfermagem     [Em espera] |
-+-----------------------------------+
-| Eventos clínicos & seq_id         |
-| ...                               |
-+-----------------------------------+
-```
+**Touch targets:** All interactive controls (`Entrar`, `Trocar usuário / perfil`, `−`, `+`, `Aplicar limite do ar-condicionado`, simulator presets, tabs) enforce `minHeight >= 44px` (`48px` on Android).
 
 ---
 
@@ -240,24 +184,25 @@ Layouts adapt using `useWindowDimensions()` + `getResponsiveLayout(width)` so th
 
 | Context Trigger | UI Adaptation | Motion / Haptic Feedback |
 |---|---|---|
-| `lux < 30` (hardware `LightSensor` or simulator) | Auto-switch to `nightRest` palette; status badge reads `Contexto: Repouso` | Calm `350ms` palette transition (`motion.circadian`) |
-| `lux >= 45` (exiting sleep) | Return to `daylight` palette (hysteresis prevents flickering between 30–44 lux) | Calm `350ms` transition |
-| `lux > 250` while Night Rest is active | Show `warning` sleep-disturbance banner (`Luminosidade elevada durante repouso`) | `Haptics.notificationAsync(Warning)` on native; visual pulse on web |
-| `Accelerometer` shake / bedside pick-up | Acknowledge non-critical climate/hygiene notifications (never silences critical SpO2 `< 90%`) | `Haptics.impactAsync(Medium)` + `150ms` row confirmation |
-| Critical SpO2 `< 90%` (30s avg) | Sticky top `critical` banner + `painel_enfermagem` active badge | `Haptics.notificationAsync(Error)` + controlled `1400ms` indicator pulse (disabled when Reduce Motion is enabled) |
+| `lux < 30` | Auto-switch to `nightRest` palette; badge reads `Contexto: Repouso (Baixa Luminosidade)` | Calm `350ms` palette transition (`motion.circadian`) |
+| `lux >= 45` | Return to `daylight` palette (hysteresis band `30–44 lux`) | Calm `350ms` transition |
+| `lux > 250` while in Night Rest | Show `warning` sleep-disturbance banner | `Haptics.notificationAsync(Warning)` on native |
+| `Accelerometer` shake (`>= 2.2g`) / pick-up (`Δ >= 0.35g`) | Acknowledge non-critical climate/hygiene alerts (never silences critical SpO2 `< 90%` or CO2 `> 1000 ppm`) | `Haptics.impactAsync(Medium)` + confirmation state |
 
 ---
 
-## 8. Implementation Architecture (`src/theme/`)
+## 8. Commands & Live Demo Reference
 
-All visual tokens live in `src/theme/` as the single source of truth, mirrored into `src/global.css` and `tailwind.config.js` for NativeWind v4 utility parity:
+```bash
+pnpm start              # Expo Go (Android / iOS)
+pnpm web                # React Native Web (http://localhost:8081 + /api-proxy -> HTTPS)
+pnpm android            # Android Emulator
+pnpm ios                # iOS Simulator
+pnpm generate:api       # OpenAPI 3.1 -> src/api/schema.d.ts
+pnpm lint               # Expo ESLint
+pnpm typecheck          # TypeScript static check
+pnpm test               # Unit test suite (jest-expo)
+pnpm test:integration   # Live HTTPS/WSS front-to-back integration suite
+```
 
-- `src/theme/colors.ts` — Daylight Clinical & Night Rest palettes, semantic status colors, chart series palette, and lux/threshold classification helpers.
-- `src/theme/typography.ts` — Platform font families, `tabularNumsStyle`, and named clinical text styles.
-- `src/theme/spacing.ts` — 4pt spacing scale, touch target minimums, and platform safe insets.
-- `src/theme/radius.ts` — Continuous corner radius hierarchy.
-- `src/theme/shadows.ts` — `boxShadow` elevation tokens per mode.
-- `src/theme/motion.ts` — Clinical durations and reduced-motion utilities.
-- `src/theme/layout.ts` — Breakpoints, viewport tier detection, and responsive workstation/mobile grid metrics.
-- `src/theme/context.tsx` — `ClinicalThemeProvider` and `useClinicalTheme()` hook managing circadian mode, sensor illuminance state, and manual override.
-- `src/theme/index.ts` — Unified barrel export (`import { ... } from '@/theme'`).
+For the complete step-by-step live demo script covering all 4 professor review points (JWT/RBAC `401`/`403`/WSS `1008`, provenance states & ESP32 vs. App separation, unified `thresholds.ts`, and TalkBack AC threshold `sent` → `applied`/`rejected`), see [`README.md`](../README.md).

@@ -14,5 +14,5 @@ if (nodeFetchApi) {
 }
 
 if (!process.env.EXPO_PUBLIC_API_URL) {
-  process.env.EXPO_PUBLIC_API_URL = 'http://127.0.0.1:8000';
+  process.env.EXPO_PUBLIC_API_URL = 'https://127.0.0.1:8443';
 }

@@ -430,7 +430,7 @@ export function AcThresholdControlCard({
             </Text>
           </View>
 
-          <View className="gap-0.5 items-end">
+          <View className="gap-0.5">
             <Text style={[typography.caption, { color: colors.textSecondary }]}>
               Faixa recomendada do dispositivo
             </Text>
@@ -455,19 +455,38 @@ export function AcThresholdControlCard({
       <View
         testID="ac-threshold-lifecycle-banner"
         accessibilityRole={lifecycleStatus === 'rejected' ? 'alert' : 'summary'}
-        className="border px-3 py-2.5 gap-1"
-        style={[continuousRadius('sm'), lifecycleContainerStyle]}>
+        style={[
+          continuousRadius('sm'),
+          {
+            borderWidth: 1,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            gap: 4,
+          },
+          lifecycleContainerStyle,
+        ]}>
         <Text
           testID="ac-threshold-lifecycle-message"
-          className="tabular-nums"
-          style={[typography.bodySmall, { color: lifecycleTextColor, fontWeight: '600' }]}>
+          style={[
+            typography.bodySmall,
+            {
+              fontVariant: ['tabular-nums'],
+              color: lifecycleTextColor,
+              fontWeight: '600',
+            },
+          ]}>
           {lifecycle.message}
         </Text>
         {lifecycle.subMessage ? (
           <Text
             testID="ac-threshold-lifecycle-submessage"
-            className="tabular-nums"
-            style={[typography.telemetryMeta, { color: colors.textSecondary }]}>
+            style={[
+              typography.telemetryMeta,
+              {
+                fontVariant: ['tabular-nums'],
+                color: colors.textSecondary,
+              },
+            ]}>
             {lifecycle.subMessage}
           </Text>
         ) : null}
@@ -528,6 +547,7 @@ export function AcThresholdControlCard({
             style={[
               continuousRadius('sm'),
               {
+                flexShrink: 0,
                 minHeight: touchTarget.minHeight,
                 minWidth: touchTarget.minHeight,
                 backgroundColor: colors.surfaceMuted,
@@ -554,11 +574,13 @@ export function AcThresholdControlCard({
             autoCapitalize="none"
             autoCorrect={false}
             editable={!isSubmitting && resolvedIsAuthenticated}
-            className="flex-1 border px-3 tabular-nums"
+            className="flex-1 min-w-0 border px-3 tabular-nums"
             style={[
               continuousRadius('sm'),
               typography.vitalSecondary,
               {
+                flex: 1,
+                minWidth: 0,
                 minHeight: touchTarget.minHeight,
                 backgroundColor: colors.surfaceMuted,
                 borderColor:
@@ -583,6 +605,7 @@ export function AcThresholdControlCard({
             style={[
               continuousRadius('sm'),
               {
+                flexShrink: 0,
                 minHeight: touchTarget.minHeight,
                 minWidth: touchTarget.minHeight,
                 backgroundColor: colors.surfaceMuted,
