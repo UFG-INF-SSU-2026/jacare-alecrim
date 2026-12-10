@@ -33,7 +33,7 @@ Documento de referência para o time de frontend alinhar o app Expo/React Native
    - `POST /api/v1/actuators/ac-threshold`: exige `Authorization: Bearer <token>` com papel **`operator`**. Se o token for de `viewer`, retorna **`403 Forbidden`** (`Permissão insuficiente: requer papel operator`).
    - `WSS /api/v1/ws/readings`: exige token válido antes do `accept`, enviado por query string (`wss://127.0.0.1:8443/api/v1/ws/readings?token=<access_token>`) ou header `Authorization: Bearer <access_token>`. Conexão sem token ou com token inválido/expirado é rejeitada no handshake / fechada com código **`1008` (`WS_1008_POLICY_VIOLATION`)**.
 3. **HTTPS/WSS e CORS:**
-   - `marco_4/compose.yaml` e `marco_4/backend/Dockerfile` agora sobem a API em **`https://127.0.0.1:8443`** quando `SSL_CERTFILE` e `SSL_KEYFILE` estão configurados (gerados via `marco_4/scripts/generate_certs.sh`).
+   - `marco_4/compose.yaml` e `marco_4/backend/Dockerfile` agora sobem a API em **`https://127.0.0.1:8443`** quando `SSL_CERTFILE` e `SSL_KEYFILE` estão configurados (gerados automaticamente pelo serviço `cert-init` ou via `marco_4/scripts/generate_certs.sh`).
    - `CORSMiddleware` habilitado em `marco_4/backend/src/main.py` via `CORS_ALLOWED_ORIGINS` (padrão inclui `http://localhost:8081`, `https://localhost:8081`, `http://127.0.0.1:8081`, `https://127.0.0.1:8081`), liberando métodos `GET, POST, OPTIONS` e headers `Authorization, Content-Type`.
 4. **Breaking changes para o frontend atual:**
    - Chamadas sem `Authorization: Bearer <token>` para `/api/v1/channels*` agora retornam `401` (em vez de `200`).
@@ -135,7 +135,7 @@ Documento de referência para o time de frontend alinhar o app Expo/React Native
 
 ## Comentário 4 — Remoção de Ruído e Arquivos Desnecessários no Backend
 
-- **Alternativa aplicada:** **Alternativa 2** (Limpeza conservadora: remoção dos 5 `.md` desnecessários + limpeza de ruídos pontuais em `pyproject.toml`, `reading_normalizer.py`, `thingspeak_readings_client.py` e remoção de `response_model=None` nos routers).
+- **Alternativa aplicada:** **Alternativa 2** (Limpeza conservadora: remoção dos 5 `.md` desnecessários + limpeza de ruídos pontuais em `pyproject.toml`, `thingspeak_readings_client.py` e remoção de `response_model=None` nos routers).
 - **Escopo da mudança:** **Exclusivo de Backend** (com benefício direto na tipagem OpenAPI para o frontend).
 
 ### Mudanças realizadas no backend
