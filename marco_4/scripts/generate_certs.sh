@@ -15,7 +15,7 @@ else
     -keyout "${KEY_FILE}" \
     -out "${CERT_FILE}" \
     -subj "/CN=localhost" \
-    -addext "subjectAltName=DNS:localhost,DNS:backend,IP:127.0.0.1"
+    -addext "subjectAltName=DNS:localhost,DNS:backend,IP:127.0.0.1 192.168.1.4 192.168.1.2"
 fi
 
 # Permite leitura pelo usuário não-root (UID 65534) do container backend em bind mount Linux.

@@ -22,7 +22,7 @@ services:
           openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 365 \
             -keyout /certs/key.pem -out /certs/cert.pem \
             -subj "/CN=localhost" \
-            -addext "subjectAltName=DNS:localhost,DNS:backend,IP:127.0.0.1"
+            -addext "subjectAltName=DNS:localhost,DNS:backend,IP:127.0.0.1,IP:192.168.1.4,IP:192.168.1.2"
         fi
         chmod 644 /certs/cert.pem /certs/key.pem
 
@@ -41,7 +41,7 @@ services:
     volumes:
       - ./certs:/certs:ro
     ports:
-      - "127.0.0.1:8443:8443"
+      - "8443:8443"
     healthcheck:
       test: ["CMD", "/app/.venv/bin/python", "-c", "import ssl; from urllib.request import urlopen; urlopen('https://backend:8443/health', context=ssl._create_unverified_context(), timeout=3).close()"]
       interval: 10s

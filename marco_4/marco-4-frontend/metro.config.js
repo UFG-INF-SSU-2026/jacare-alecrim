@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
+const tls = require('node:tls');
 const { getDefaultConfig } = require('expo/metro-config');
 const { withNativeWind } = require('nativewind/metro');
 
@@ -43,7 +44,7 @@ function getBackendHttpsAgent() {
 
   cachedTlsCaPath = caPath;
   cachedHttpsAgent = new https.Agent({
-    ca: fs.readFileSync(caPath),
+    ca: [...tls.rootCertificates, fs.readFileSync(caPath, 'utf8')],
   });
   return cachedHttpsAgent;
 }
