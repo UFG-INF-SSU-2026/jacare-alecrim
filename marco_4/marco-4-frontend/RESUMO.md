@@ -1,194 +1,163 @@
-# Resumo Técnico — Frontend Universal da Enfermaria Inteligente (`marco-4-frontend`)
+# Resumo Técnico — Arquitetura Ponta a Ponta da Enfermaria Inteligente (`marco_4` / `marco-4-frontend`)
 
-Este documento apresenta uma visão completa da arquitetura, das tecnologias escolhidas, das estratégias de implementação de cada especificação (Slices 1 a 4) e do funcionamento detalhado da conexão e integração ponta a ponta entre o frontend universal (**Expo / React Native**) e o backend local (**FastAPI / ThingSpeak**).
-
----
-
-## 1. Visão Geral do Sistema
-
-O **Enfermaria Inteligente** é uma aplicação universal (Android, iOS e Web a partir de uma única base de código) desenvolvida para monitoramento clínico e ambiental em tempo real do **Quarto Privativo 204 — Leito A**:
-
-- **Entidades monitoradas:** quarto hospitalar `quarto-204` e paciente internado `paciente-leito-A`.
-- **Perfis de uso:** equipe de enfermagem, médicos e equipe de higiene hospitalar.
-- **Fronteira arquitetural:** o frontend vive isolado em `marco-4-frontend` e consome, em modo **somente leitura**, o backend FastAPI no diretório irmão `../marco-4-comp-ubiqua-main` (sem modificar nenhum arquivo do backend).
+Este documento sintetiza a arquitetura completa do projeto **Enfermaria Inteligente (`Quarto Privativo 204 — Leito A`)**, reunindo todas as entregas anteriores (Slices 1 a 4: domínio clínico, janelas deslizantes em tempo de evento, gráficos universais, contexto circadiano com sensores móveis e Design System) e todas as evoluções técnicas incorporadas na etapa final de revisão: **TLS/HTTPS/WSS na porta `8443`, autenticação JWT HS256 com RBAC (`viewer`/`operator`), geração automática de certificados via `cert-init`, proveniência explícita de dados sem fallbacks fictícios, fonte única de limiares alinhada ao Wokwi e controle bidirecional App → ThingSpeak TalkBack → ESP32 com validação e confirmação em hardware.**
 
 ---
 
-## 2. Stack Tecnológica e Estratégias de Engenharia
+## 1. Visão Geral e Fluxo Ponta a Ponta
 
-| Camada | Tecnologia / Biblioteca | Papel e Justificativa Técnica |
-| --- | --- | --- |
-| **Framework Universal** | **Expo SDK 58** + **React 19.3** + **React Native 0.88** + **React Native Web 0.21** | Base única multiplataforma com paridade visual e funcional entre Android, iOS (`expo start`) e navegador (`expo start --web`), com `reactCompiler` e `typedRoutes` habilitados em `app.json`. |
-| **Navegação** | **Expo Router** (`expo-router/native-tabs` e `expo-router/ui`) | Roteamento baseado em arquivos em `src/app/` com adaptação por plataforma: abas nativas (`NativeTabs`) no mobile (`app-tabs.tsx`) e barra superior de estação clínica na Web (`app-tabs.web.tsx`). |
-| **Linguagem & Tipagem** | **TypeScript 6** (`tsc --noEmit`) | Tipagem estrita de ponta a ponta — do contrato OpenAPI aos avaliadores clínicos e componentes UI. |
-| **Estilização & Design System** | **NativeWind v4** (`nativewind@^4.2.7`) + **Tailwind CSS 3** + Tokens Semânticos (`src/theme/`) | Utilitários responsivos combinados a tokens explícitos de cor, tipografia tabular (`tabular-nums`), raios contínuos e sombras adaptativas para os modos **Daylight Clinical** e **Night Rest**. |
-| **Estado Servidor & HTTP** | **TanStack Query v5** + **`openapi-fetch`** + **`openapi-typescript`** | Cache, polling periódico, cancelamento via `AbortSignal` e cliente HTTP 100% tipado gerado a partir do schema OpenAPI 3.1 (`docs/openapi.json` → `src/api/schema.d.ts`). |
-| **Gráficos Universais** | **`react-native-gifted-charts`** + **`react-native-svg`** | Renderização vetorial idêntica em iOS, Android e Web, com dimensionamento responsivo via `onLayout`, múltiplas séries (bruta + média móvel) e linhas de limiar tracejadas. |
-| **Sensores & Háptica** | **`expo-sensors`** (`LightSensor`, `Accelerometer`) + **`expo-haptics`** | Adaptação automática à luminosidade do quarto (contexto circadiano), detecção de manuseio/agitação à beira do leito e feedback tátil em eventos relevantes. |
-| **Testes & Qualidade** | **Jest 30** + **`jest-expo`** + **`@testing-library/react-native`** + **`start-server-and-test`** | Suíte unitária isolada (`pnpm test`) e suíte de integração real contra o servidor FastAPI ao vivo sem mocks (`pnpm test:integration`). |
-
-### Estratégias Transversais Adotadas
-
-1. **Paridade Web + Mobile sem APIs inseguras:** nenhum módulo acessa `window.document` ou `localStorage` sem guarda de plataforma (`Platform.OS === 'web'`). Recursos exclusivamente nativos (`RefreshControl`, `Haptics`, `LightSensor`) degradam de forma controlada na Web, onde entram controles equivalentes (ex.: barra simuladora de sensores e proxy de desenvolvimento).
-2. **Separação estrita entre Domínio Puro e UI:** toda lógica clínica (janelas deslizantes, deduplicação, classificação de faixas, cálculo de atuadores e *watermark*) reside em funções puras em `src/domain/`, facilitando testes determinísticos e reutilização entre telas.
-3. **Honestidade de Telemetria:** leituras ausentes, defasadas ou valores `"nan"` preservados pelo backend (típicos de falhas transitórias em sensores DHT) são modelados explicitamente como estado `stale` — nunca mascarados como `normal` nem preenchidos com zeros sintéticos.
-
----
-
-## 3. Arquitetura do Frontend e Fluxo de Dados
+O sistema monitora continuamente o ambiente físico e indicadores clínicos do quarto **`quarto-204`** e do paciente **`paciente-leito-A`**, atendendo **equipes de enfermagem, médicos e equipe de higiene hospitalar** em **Web, Android e iOS** a partir de uma única base de código Expo/React Native (`marco_4/marco-4-frontend`).
 
 ```mermaid
 flowchart LR
-    HW["Sensores / Atuadores ESP32"] --> TS["ThingSpeak (Canais 3499366 / 3540202)"]
-    TS --> API["FastAPI Backend (../marco-4-comp-ubiqua-main)"]
+    subgraph WOKWI["Simuladores Wokwi (marco_4/wokwi)"]
+        S["ESP32_Sensores\nDHT22 + MQ-2\n(Janela móvel 5 amostras)"]
+        A["ESP32_Atuadores\nRelés AC / Umi / Vent\nValida limite AC 16–32 °C"]
+    end
 
-    API -->|"Mobile/LAN: HTTP direto"| CLIENT["src/api/client.ts (openapi-fetch)"]
-    API -->|"Web __DEV__: Metro /api-proxy"| CLIENT
+    subgraph CLOUD["ThingSpeak Cloud"]
+        MQTT["Broker MQTT TLS\nmqtt3.thingspeak.com:8883"]
+        TS["Canais REST\n3499366 (Sensores)\n3540202 (Atuadores + field4..6)"]
+        TB["TalkBack API (HTTPS)\nFila de comandos AC"]
+    end
 
-    CLIENT --> NORM["src/api/types.ts (Normalizadores)"]
-    NORM --> HOOKS["src/api/hooks/* (TanStack Query)"]
-    HOOKS --> ORCH["src/api/queries.ts (useWardTelemetry)"]
+    subgraph DOCKER["Docker Compose (marco_4/compose.yaml)"]
+        CERT["cert-init\npython:3.12-slim + openssl\n→ certs/cert.pem & key.pem"]
+        API["Backend FastAPI (UID 65534)\nHTTPS/WSS :8443\nJWT HS256 + RBAC + CORS\nAcThresholdTracker"]
+    end
 
-    ORCH --> DOM["src/domain/* (Janelas 30s/5m, Deduplicação, Watermark, Atuadores)"]
-    DOM --> UI["Telas: src/app/index.tsx e src/app/explore.tsx"]
+    subgraph FRONT["Frontend Universal (marco_4/marco-4-frontend)"]
+        PROXY["Web __DEV__: Metro /api-proxy\n(tls.rootCertificates + certs/cert.pem)"]
+        CLIENT["src/api/\nopenapi-fetch (Bearer + 401)\nwsClient (WSS + 1008 + resync)"]
+        HOOKS["src/api/hooks/\nTanStack Query v5 + Cache em memória"]
+        DOM["src/domain/\nthresholds.ts + Avaliadores\nProveniência + Janelas 30s/5m"]
+        UI["Telas Expo Router\nindex.tsx / explore.tsx"]
+        SENS["expo-sensors + expo-haptics\nLightSensor + Accelerometer\nou Simulador Web"]
+    end
 
-    SENS["expo-sensors (LightSensor + Accelerometer) ou Simulador Web"] --> CS["src/hooks/useWardContextSensor.ts"]
-    CS --> THEME["src/theme/WardThemeProvider.tsx (Daylight / Night Rest)"]
-    THEME --> UI
-    CS --> UI
+    S -->|"MQTTS 8883 (field1..3)"| MQTT
+    MQTT -->|"Subscribe 3540202 (field4)"| S
+    MQTT -->|"Subscribe 3499366"| A
+    A -->|"MQTTS 8883 (field1..6)"| MQTT
+    A -->|"Poll HTTPS a cada 5s"| TB
+    MQTT <--> TS
+
+    CERT -.->|"Monta /certs:ro"| API
+    API <-->|"HTTPS REST"| TS
+    API -->|"Enfileira comando (operator)"| TB
+    MQTT -->|"Subscribe 3499366 & 3540202"| API
+
+    API <-->|"REST (Web __DEV__)"| PROXY
+    PROXY <--> CLIENT
+    API <-->|"Mobile/LAN/Túnel: HTTPS + WSS direto\nWeb: WSS direto"| CLIENT
+    CLIENT --> HOOKS --> DOM --> UI
+    SENS --> UI
 ```
 
-### Organização por Camadas
+### Papéis de Cada Camada no Fluxo End-to-End
 
-- **`src/app/` (Rotas Expo Router):**
-  - `_layout.tsx`: raiz da aplicação, instanciando `QueryClientProvider`, `WardThemeProvider`, ponte de tema do Expo Router (`NavigationThemeBridge`) e `AppTabs`.
-  - `index.tsx` (*Painel Clínico*): visão principal do `quarto-204` / `paciente-leito-A` com status global, banner de conectividade, contexto circadiano, sinais vitais, clima/qualidade do ar, atuadores, gráficos de tendência e log de eventos.
-  - `explore.tsx` (*Tendências*): visualização dedicada às séries temporais de SpO₂ (30s) e CO₂ (5 min) e ao registro cronológico de eventos clínicos.
-- **`src/api/` (Integração e Normalização):** cliente HTTP, tipos gerados do OpenAPI, normalizadores defensivos, hooks de query e agregador `useWardTelemetry`.
-- **`src/domain/` (Regras Clínicas e Qualidade de Fluxo):** avaliadores de sinais vitais (`vitalsEvaluator.ts`), ambiente e atuadores (`environmentEvaluator.ts`), janelas deslizantes em tempo de evento (`slidingWindow.ts`), deduplicação e *watermark* (`streamQuality.ts`), séries de gráficos (`trendSeries.ts`) e snapshot consolidado (`clinicalTelemetry.ts`).
-- **`src/hooks/` (Hardware & Contexto):** `useWardContextSensor.ts`, responsável pela assinatura dos sensores nativos, cálculo de força-g, debounce/cooldown de gestos e camada de simulação.
-- **`src/theme/` (Identidade Visual & Layout):** paletas `Daylight Clinical` e `Night Rest`, `WardThemeProvider`, tipografia tabular e `useResponsiveLayout` (breakpoints `compact`, `medium`, `expanded`, `wide`).
-- **`src/components/` (Interface Modular):**
-  - `clinical/`: `VitalCard`, `EnvironmentCard`, `ActuatorStatusPanel`, `BackendStatusBanner`, `WardContextBanner`, `StatusBadge`.
-  - `charts/`: `SpO2TrendChart`, `CO2TrendChart`, `TelemetryChartFrame`, `ClinicalEventLog`.
-
----
-
-## 4. Como Cada Especificação Foi Abordada
-
-### 4.1 Design System Clínico (`docs/DESIGN_SYSTEM.md` e `src/theme/`)
-
-- **Estética "Precision Clinical Instrument":** inspirada em monitores multiparamétricos de cabeceira, evitando excessos decorativos. Superfícies permanecem neutras e cores de alta saturação representam exclusivamente estados semânticos alinhados à hierarquia clínica (`normal`, `warning`, `critical`, `stale`, `actuatorActive`).
-- **Zero tremor numérico (`tabular-nums`):** todos os valores de SpO₂, bpm, CO₂, temperatura, umidade, lux, força-g, `seq_id` e horários usam algarismos tabulares de largura fixa.
-- **Paleta dupla com contraste WCAG AA/AAA:**
-  - **Daylight Clinical (`mode: 'daylight'`):** canvas `#F3F5F7`, superfícies `#FFFFFF`, acento clínico teal `#0B6E75` para ambientes hospitalares iluminados.
-  - **Night Rest (`mode: 'nightRest'`):** superfícies azul-noturno profundo (`#0B121B` / `#131E2B`) com tons quentes de baixo brilho para proteger o ciclo circadiano de `paciente-leito-A`.
-- **Responsividade multiplataforma:** grade multi-coluna em telas médias/amplas (Web/tablets) e coluna única rolável com *pull-to-refresh* (`RefreshControl`) no mobile.
-
-### 4.2 Slice 1 — Sinais Vitais, Ambiente do Quarto e Atuadores
-
-- **Sinais Vitais (`paciente-leito-A` — `src/domain/vitalsEvaluator.ts`):**
-  - **SpO₂ (%):** `≥ 95%` Normal, `90% – 94.99%` Atenção, `< 90%` Crítico. Média móvel de 30s `< 90%` dispara comando `acionar_emergencia` no `painel_enfermagem`.
-  - **Frequência Cardíaca (bpm):** `60 – 100 bpm` Normal, `50 – 59` ou `101 – 120 bpm` Atenção, `< 50` ou `> 120 bpm` Crítico.
-- **Clima e Qualidade do Ar (`quarto-204` — `src/domain/environmentEvaluator.ts`):**
-  - **CO₂ (ppm):** `≤ 800 ppm` Normal, `801 – 1000 ppm` Atenção, `> 1000 ppm` Crítico. Média móvel de 5 minutos `> 1000 ppm` dispara `aumentar_exaustao` em `ar_condicionado_quarto` e alerta de higiene/salubridade.
-  - **Temperatura (`field1`, °C):** Normal `20 – 24 °C`, Atenção `18 – 27 °C`, ativação de climatização acima de `24 °C`.
-  - **Umidade (`field2`, %):** Normal `40 – 60%`, ativação do umidificador abaixo de `40%`.
-  - **Gás Inflamável / Odor (`field3`, PPM):** Normal `≤ 200 PPM`, Atenção `201 – 400 PPM`, Crítico `> 400 PPM`.
-- **Atuadores Unificados (`ActuatorStatusPanel`):** combina a telemetria binária real vinda do canal `3540202` (`0 = desligado`, `1 = ligado`) com as regras clínicas locais, diferenciando a origem do acionamento (`rule`, `telemetry`, `rule+telemetry`, `standby` ou `stale`) para Ar-condicionado/Exaustão, Umidificador, Ventilação e Painel de Enfermagem.
-- **Modo de Demonstração Clínica:** o botão **`Simular anomalia`** no cabeçalho permite alternar entre o fluxo `baseline` e um cenário `anomaly` para demonstrar, de forma reproduzível, o disparo das regras críticas de SpO₂ e CO₂ e o acionamento dos atuadores.
-
-### 4.3 Slice 2 — Janelas Deslizantes em Tempo de Evento, Gráficos e Qualidade de Fluxo
-
-- **Processamento em Tempo de Evento (`src/domain/slidingWindow.ts` e `streamQuality.ts`):**
-  - **Deduplicação (`deduplicateBySeqId`):** descarta pacotes repetidos usando `seq_id` (com fallback para `entry_id`), preservando a ordem da primeira chegada e contabilizando quantos duplicados foram filtrados.
-  - **Ordenação Temporal e Chegadas Fora de Ordem:** extrai `tempoEvento` / `created_at` / `timestamp`, contabiliza pacotes *out-of-order* (`countOutOfOrderArrivals`) e ordena estritamente por *Event Time* antes de calcular as médias.
-  - **Algoritmo de Dois Ponteiros (`[t_i - windowMs, t_i]`):** calcula a média móvel para cada ponto somando diretamente o intervalo `[left, right]` (evitando deriva de ponto flutuante por subtrações acumuladas). A classificação é feita sobre a média **não arredondada** para que bordas clínicas como `89.99%` (SpO₂) e `1000.01 ppm` (CO₂) sejam sempre tratadas como críticas.
-  - **Watermark de Atualidade (`checkWatermarkFreshness` / `evaluateWatermarkStaleness`):** compara o timestamp mais recente do fluxo com o relógio atual contra a tolerância configurada; se ultrapassada, exibe banner de telemetria defasada (*stale*).
-- **Gráficos Universais (`SpO2TrendChart` e `CO2TrendChart`):**
-  - Construídos sobre `LineChart` (`react-native-gifted-charts` + `react-native-svg`) dentro do componente `TelemetryChartFrame`.
-  - Plota simultaneamente a **série bruta** e a **média móvel** (30s para SpO₂ em `80–100%`; 5 min para CO₂), com **linha de referência tracejada vermelha** nos limiares críticos (`90%` e `1000 ppm`), largura adaptada dinamicamente via `onLayout` e feedback tátil (`Haptics.selectionAsync`) ao inspecionar pontos no mobile.
-- **Registro de Eventos Clínicos (`ClinicalEventLog`):** exibe o histórico cronológico dos alertas `LeituraSpO2` e `LeituraQualidadeAr` juntamente com indicadores de qualidade do fluxo (total avaliado, pacotes `seq_id` duplicados descartados, campos `NaN` preservados e status do *watermark*).
-
-### 4.4 Slice 3 — Contexto Circadiano e Movimento (`expo-sensors` + `expo-haptics`)
-
-- **Luminosidade Ambiente (`LightSensor` + `WardThemeProvider`):**
-  - Lê iluminância em `lux` continuamente (intervalo padrão `500 ms`) no mobile.
-  - **Regra com histerese (`classifyLightContext` / `resolveThemeModeFromLux`):**
-    - `< 30 lux` → ativa automaticamente **Night Rest Mode** (`PATIENT_REST_SLEEP` — `"Contexto: Repouso"`).
-    - `30 – 44 lux` → zona de histerese que mantém o modo atual, evitando piscadas próximas a portas ou corredores.
-    - `≥ 45 lux` → retorna ao **Daylight Clinical Mode** (`ACTIVE_CARE` — `"Monitoramento Ativo"`).
-  - **Detecção de Distúrbio do Sono:** se a luminosidade saltar acima de `250 lux` enquanto o modo repouso estiver ativo, exibe banner de alerta de distúrbio luminoso e dispara `Haptics.notificationAsync`.
-- **Movimento e Gestos (`Accelerometer`):**
-  - Assina o acelerômetro a `150 ms` e calcula a magnitude em força-g ($\sqrt{x^2 + y^2 + z^2}$).
-  - **Retirada da cabeceira (`pickedUp`):** desvio `|g - 1.0| ≥ 0.35g`.
-  - **Agitar para reconhecer (*shake-to-acknowledge*, `shaken`):** magnitude `≥ 2.2g` com *cooldown* de `1000 ms`, disparando callback de reconhecimento para avisos não críticos sem jamais silenciar alarmes críticos de SpO₂ ou CO₂.
-- **Simulador Interativo Universal (`WardContextBanner`):** quando executado na Web (`Platform.OS === 'web'`) ou em aparelhos sem `LightSensor` físico (ex.: iOS ou emuladores), exibe automaticamente a barra interativa com presets (`15 lx · Repouso`, `38 lx · Histerese`, `320 lx · Diurno`, `300 lx · Pico >250`), slider contínuo `0–500 lx` (Web) e botões `Agitar (Shake)`, `Ergueu` e `Limpar`.
-
-### 4.5 Slice 4 — Qualidade, Testes e Documentação
-
-- **Testes Unitários do Frontend (`jest-expo`, `pnpm test`):** 11 suítes e 130 testes cobrindo avaliadores clínicos, janelas deslizantes, deduplicação, cliente HTTP, hooks de API, tema circadiano, `useWardContextSensor`, componentes clínicos, gráficos e renderização completa do `WardDashboardScreen`.
-- **Testes de Integração Front-to-Back (`pnpm test:integration`):** executam chamadas HTTP reais sem mocks contra o servidor FastAPI real.
-- **Documentação Completa:** [README.md](file:///c:/Users/victo/Documents/Codes/comp-ubiqua/marco-4-frontend/README.md) em português com instruções passo a passo para Backend, Web, Mobile (LAN IP + sensores) e as três suítes de testes.
+1. **Dispositivos Wokwi (`marco_4/wokwi/`):**
+   - **`ESP32_Sensores`** lê temperatura (`-40..80 °C`), umidade (`0..100%`) no DHT22 e gás inflamável (`0.1..100000 PPM`) no MQ-2, descarta `NaN` e leituras inválidas, calcula a **média móvel de 5 amostras válidas** e publica no **Canal `3499366`** via MQTTS (`8883`), além de sincronizar `limiteAC` a partir de `field4` do **Canal `3540202`**.
+   - **`ESP32_Atuadores`** assina o **Canal `3499366`**, decide autonomamente os 3 relés físicos (`AC` se `t > limiteTempAC` [padrão `28.0 °C`], `Umidificador` se `h < 40.0%`, `Ventilação` se `ppm > 2000.0 PPM`), consulta a fila **ThingSpeak TalkBack** a cada **5 s** por HTTPS, valida comandos `SET_AC_THRESHOLD` na faixa física **`16.0–32.0 °C`** e publica estados + confirmação (`field1..field6`) no **Canal `3540202`** (intervalo mínimo de **15 s**).
+2. **Infraestrutura Docker & TLS (`marco_4/compose.yaml` e `marco_4/scripts/generate_certs.sh`):**
+   - **`cert-init`** (`python:3.12-slim-bookworm` + `openssl`) gera automaticamente `marco_4/certs/cert.pem` e `key.pem` com `subjectAltName` cobrindo `DNS:localhost,DNS:backend,IP:127.0.0.1,IP:192.168.1.4,IP:192.168.1.2` e permissões `644` compatíveis com o container não-root (`UID 65534`). O script `scripts/generate_certs.sh` oferece alternativa com `mkcert` (CA local confiável) ou fallback OpenSSL.
+   - **`backend`** expõe a porta **`8443:8443`** em HTTPS/WSS, aguarda `cert-init` e fornece *healthcheck* HTTPS consumido pelos serviços `sensores` e `atuadores`.
+3. **Backend FastAPI (`marco_4/backend/`):**
+   - Autentica usuários via **JWT HS256 (HMAC)** e impõe **RBAC** (`viewer` para leitura, `operator` para escrita em `/api/v1/actuators/ac-threshold`).
+   - Não substitui nem simula regras de controle do firmware: lê histórico do ThingSpeak, retransmite eventos MQTT pelo **`WSS /api/v1/ws/readings`**, enfileira comandos no TalkBack e reconcilia `field4..field6` do Canal `3540202` no `AcThresholdTracker` (`idle` → `sent` → `applied` / `rejected`).
+4. **Frontend Universal (`marco_4/marco-4-frontend/`):**
+   - Consome o contrato **OpenAPI 3.1** tipado, autentica sessões `viewer`/`operator`, mantém cache em memória da última leitura real válida, distingue visualmente dados **simulados** vs. **hardware ESP32**, envia comandos de limite do AC com acompanhamento do ciclo de confirmação e adapta o tema ao contexto circadiano via sensores.
 
 ---
 
-## 5. Como a Conexão e a Integração Front-to-Back Funcionam
+## 2. Stack Tecnológica Atualizada
 
-### 5.1 Contrato Tipado via OpenAPI 3.1
-
-O contrato HTTP do backend é exportado para `docs/openapi.json` e convertido em definições TypeScript estritas via `pnpm generate:api` (`openapi-typescript docs/openapi.json -o src/api/schema.d.ts`). O módulo `src/api/client.ts` instancia o cliente `openapi-fetch` parametrizado com `paths` desse schema, garantindo que caminhos, parâmetros de rota/query e tipos de resposta sejam validados em tempo de compilação.
-
-### 5.2 Mapeamento de Endpoints e Canais
-
-| Endpoint do Backend | Hook / Fetcher no Frontend | Função no App |
+| Camada | Tecnologias / Bibliotecas | Papel na Arquitetura |
 | --- | --- | --- |
-| `GET /health` | `fetchHealthStatus` / `useHealthStatus` | Verifica disponibilidade do FastAPI (`{"status": "ok"}`) a cada 30s (base para habilitar demais consultas). |
-| `GET /api/v1/channels` | `fetchChannels` / `useChannels` | Carrega metadados dos canais `3499366` (*Sensores*) e `3540202` (*Atuadores*), com `staleTime` de 5 minutos. |
-| `GET /api/v1/channels/{channel_id}/readings` | `fetchChannelReadings` / `useLatestReadings` | Busca histórico paginado (`limit`, `start`, `end`, `field`) a cada 15s para alimentar métricas, séries temporais e estados de atuadores. |
-| `GET /api/v1/channels/{channel_id}/latest` | `fetchLatestChannelReading` / `useLatestChannelReading` | Consulta a última leitura persistida de um canal específico. |
-| `WS /api/v1/ws/readings` | *(Endpoint em tempo real do backend)* | Disponível no FastAPI para streaming MQTT/WebSocket quando as credenciais MQTT estão configuradas no backend. |
-
-**Mapeamento dos canais ThingSpeak (read-only no backend):**
-- **Canal `3499366` (*Sensores*):** `field1` = Temperatura (`°C`), `field2` = Umidade (`%`), `field3` = Gás inflamável / Odor (`PPM`).
-- **Canal `3540202` (*Atuadores*):** `field1` = Ar-condicionado (`0`/`1`), `field2` = Umidificador (`0`/`1`), `field3` = Ventilação (`0`/`1`).
-
-### 5.3 Resolução de URL (`EXPO_PUBLIC_API_URL`) e Proxy CORS no Metro
-
-- **Configuração dinâmica (`getApiBaseUrl`):** lê sempre `process.env.EXPO_PUBLIC_API_URL` (com fallback para `http://localhost:8000`) e remove barras finais — nenhum endpoint usa `localhost` hardcoded, permitindo que celulares na rede Wi-Fi acessem `http://<IP_DA_LAN>:8000`.
-- **Contorno limpo de CORS na Web (`metro.config.js` + `getRequestBaseUrl`):** como o backend FastAPI é *read-only* e não inclui middleware CORS para origens externas, em desenvolvimento Web (`Platform.OS === 'web' && __DEV__`), quando a origem da API difere de `window.location.origin`:
-  1. `getRequestBaseUrl()` redireciona automaticamente as chamadas para `${window.location.origin}/api-proxy`.
-  2. O middleware `createBackendProxyMiddleware` injetado em `metro.config.js` intercepta `/api-proxy/*`, encaminha a requisição via `node:http`/`node:https` para `EXPO_PUBLIC_API_URL` e devolve a resposta com cabeçalho `Access-Control-Allow-Origin` adequado.
-  3. Em dispositivos nativos (Android/iOS) e nos testes de integração Jest, as requisições vão **diretamente** para `EXPO_PUBLIC_API_URL`.
-
-### 5.4 Normalização Defensiva, Estados de Conexão e Tratamento de Erros
-
-- **Normalizadores (`src/api/types.ts`):** `normalizeHealthResponse`, `normalizeChannelsResponse`, `normalizeReading` e `normalizeReadingsResponse` validam a estrutura recebida em runtime antes de entregá-la ao domínio. `parseFiniteFieldNumber` e `isNanFieldValue` tratam strings numéricas e preservam a semântica de `"nan"` vinda do sensor DHT.
-- **Erros Tipados (`ApiError`):** qualquer resposta HTTP não-2xx (como `404` para canal desconhecido, `422` para `limit`/`field`/datas ISO inválidas, ou `502`/`503`/`504` em falhas do ThingSpeak) é encapsulada em `ApiError` com `status` e `details`.
-- **Orquestração e Resiliência (`src/api/queries.ts` — `useWardTelemetry`):**
-  - Executa `useHealthStatus` primeiro e condiciona `useChannels` e `useLatestReadings` a `enabled: isHealthOk`.
-  - Classifica a conectividade em quatro estados claros exibidos no `BackendStatusBanner`:
-    - `checking`: aguardando resposta inicial de `/health`.
-    - `online`: `/health`, `/channels` e `/readings` operando normalmente com dados reais (`source: 'live-api'`).
-    - `degraded`: FastAPI acessível, mas leituras históricas indisponíveis (ex.: sem Read API Keys do ThingSpeak no `.env` do backend) — mantém o painel funcional com linha de base clínica e aviso explícito.
-    - `offline`: backend inacessível em `EXPO_PUBLIC_API_URL` — exibe orientação de reconexão e telemetria base sem quebrar a interface.
-
-### 5.5 Como Funcionam os Testes de Integração Reais (`pnpm test:integration`)
-
-Para testar a comunicação real sem nenhum mock HTTP dentro do ecossistema `jest-expo`, foram combinadas quatro peças:
-
-1. **Inicializador Cross-Platform (`scripts/start-backend.js`):** verifica se `http://127.0.0.1:8000/health` já está saudável (reutilizando o servidor existente sem derrubá-lo); caso contrário, localiza `uv` ou `.venv/Scripts/uvicorn.exe` (`.venv/bin/uvicorn` no POSIX) em `BACKEND_DIR` e sobe `uvicorn main:app --app-dir src --host 127.0.0.1 --port 8000 --workers 1`.
-2. **Orquestração de Ciclo de Vida (`start-server-and-test`):** o script `pnpm test:integration` inicia `start:backend`, aguarda `http-get://127.0.0.1:8000/health` retornar `200`, dispara `pnpm test:integration:jest` (`--runInBand`) e encerra o processo automaticamente ao término.
-3. **Restauração da Fetch API Nativa (`jest.integration.environment.js` + `jest.integration.setup.js`):** o preset `jest-expo` substitui `fetch` globalmente por um mock; o ambiente customizado `IntegrationTestEnvironment` captura `fetch`, `Request`, `Response`, `Headers`, `AbortController` e `AbortSignal` reais do Node.js e os restaura antes dos testes, garantindo tráfego TCP/HTTP genuíno.
-4. **Cobertura de Contrato e Fluxo (`__tests__/integration/`):**
-   - `backendContract.integration.test.ts`: valida `GET /health`, `GET /api/v1/channels`, `GET /api/v1/channels/{id}/readings` (incluindo projeção por `field`), `GET /api/v1/channels/{id}/latest`, contratos de erro reais (`404` e `422` via `ApiError`), hooks TanStack Query e integração dos payloads reais com `evaluateEnvironment`, `evaluateRoomActuators` e `buildWardDashboardSnapshot`.
-   - `liveApi.integration.test.tsx`: valida a hidratação completa de `useWardTelemetry` e a renderização ponta a ponta do `WardDashboardScreen` exibindo `"API conectada"` e `"Leitura ao vivo"`.
+| **Orquestração & TLS** | **Docker Compose** (`cert-init`, `backend`, `sensores`, `atuadores`), **OpenSSL** / **`mkcert`**, **Cloudflare Tunnel** *(opcional para Expo Go)* | Provisionamento automático de certificados X.509 (`cert.pem`/`key.pem`), TLS direto no Uvicorn (`:8443`) e acesso seguro via Web, LAN ou túnel público. |
+| **Simulação & IoT** | **Wokwi CLI** + **PlatformIO** (`ESP32_Sensores`, `ESP32_Atuadores`), **MQTT TLS (`8883`)**, **ThingSpeak Channels & TalkBack** | Simulação de sensores (DHT22, MQ-2) e relés físicos com comunicação bidirecional autenticada em nuvem. |
+| **Backend (`../backend`)** | **Python 3.12**, **`uv`**, **FastAPI `>=0.115`**, **Uvicorn `>=0.30`**, **`httpx`**, **`paho-mqtt>=2`**, **`websockets`**, **`python-dotenv`** | API HTTPS/WSS com JWT HS256, RBAC, CORS explícito (`CORS_ALLOWED_ORIGINS`), proxy REST/TalkBack ao ThingSpeak e broadcast MQTT → WSS. Qualidade garantida por `ruff` e `pytest --cov` (cobertura mínima `95%`). |
+| **Frontend Universal** | **Expo SDK 58**, **React 19.3**, **React Native 0.88**, **React Native Web 0.21**, **Expo Router**, **TypeScript 6** | Base única para Android, iOS e Web com `reactCompiler`, `typedRoutes`, `NativeTabs` no mobile e barra de estação clínica na Web. |
+| **Design System & UI** | **NativeWind v4**, **Tailwind CSS 3**, Tokens Circadianos (`src/theme/`), **`react-native-gifted-charts`**, **`react-native-svg`** | Paletas **Daylight Clinical** e **Night Rest**, algarismos tabulares (`tabular-nums`), gráficos multiplataforma com média móvel e linhas tracejadas de limiar. |
+| **Integração & Estado** | **TanStack Query v5**, **`openapi-fetch`**, **`openapi-typescript`**, **`wsClient.ts`** (WebSocket nativo) | Contratos gerados de `docs/openapi.json` → `src/api/schema.d.ts`, middleware Bearer + auto-logout `401`, gating por `/health` + autenticação e atualização instantânea via WSS. |
+| **Sensores & Contexto** | **`expo-sensors`** (`LightSensor`, `Accelerometer`) + **`expo-haptics`** | Modo Repouso Noturno automático com histerese (`< 30 lx` / `≥ 45 lx`), alerta de distúrbio luminoso (`> 250 lx`), detecção de retirada e *shake-to-acknowledge* (`≥ 2,2g`), com simulador interativo na Web. |
+| **Testes & Verificação** | **Jest 30**, **`jest-expo`**, **`@testing-library/react-native`**, **`scripts/run-integration.js`**, **`scripts/start-backend.js`** | 14 suítes unitárias (**171 testes**), 2 suítes de integração HTTPS/WSS reais (**13 testes** confiando em `../certs/cert.pem` via `NODE_EXTRA_CA_CERTS`) e auditoria visual Desktop (`1440×900`) + Mobile (`390×844`). |
 
 ---
 
-## 6. Síntese Final
+## 3. Entregas Técnicas por Bloco Funcional
 
-O frontend `marco-4-frontend` consolida em uma única arquitetura universal:
-- **Confiabilidade clínica:** janelas deslizantes em tempo de evento (30s SpO₂ e 5 min CO₂), deduplicação por `seq_id`, *watermark* de atualidade e tratamento explícito de valores `NaN`.
-- **Integração limpa e verificada:** cliente gerado por OpenAPI 3.1, proxy transparente de desenvolvimento na Web para manter o backend intacto, suporte completo a LAN IP no mobile e testes de integração automatizados sem mocks contra o FastAPI real.
-- **Experiência ubíqua e contextual:** adaptação automática entre Modo Clínico Diurno e Modo Repouso Noturno via `LightSensor`, gestos de acelerômetro com feedback háptico e simulador completo para demonstração em qualquer dispositivo.
+### 3.1 Autenticação JWT (HS256), RBAC, HTTPS/WSS e Proxy TLS (`Comentário 1`)
+
+- **Gestão de Sessão (`src/api/authSession.ts`, `src/api/authContext.tsx`, `src/api/auth.ts`):** armazena `accessToken`, `role` (`viewer` | `operator`), `username`, `expiresIn` e motivo de expiração (`authPromptReason`) com ponte síncrona (`useSyncExternalStore`) acessível pelo middleware HTTP sem dependências circulares.
+- **Painel de Login e Troca de Perfil (`AuthSessionPanel.tsx`):** permite login em `POST /api/v1/auth/login`, seleção rápida de usuário (`viewer` / `operator` sem senhas hardcoded), exibição clara de erros **`401 Unauthorized`** (`"Usuário ou senha inválidos"`) e **`503`**, além de troca rápida de perfil e logout com limpeza imediata do cache protegido.
+- **Middleware `openapi-fetch` (`src/api/client.ts`):** injeta `Authorization: Bearer <token>` em toda rota protegida (omitindo em `/health` e `/api/v1/auth/login`), extrai mensagens do FastAPI (`extractApiErrorMessage`) e limpa a sessão automaticamente quando uma rota protegida retorna `401`.
+- **Gating de Consultas (`src/api/hooks/`):** `GET /health` permanece público; `useChannels`, `useLatestReadings`, `useLatestChannelReading`, `useAcThresholdStatus` e `useReadingsWebSocket` só executam com `enabled: isHealthOk && isAuthenticated`.
+- **WebSocket Real (`src/api/wsClient.ts` + `useReadingsWebSocket.ts`):** deriva `wss://.../api/v1/ws/readings?token=<token>`, atualiza imediatamente o cache dos canais `3499366` e `3540202`, invalida `AC_THRESHOLD_QUERY_KEY` quando chega atualização do Canal `3540202`, interrompe reconexões e solicita login em caso de fechamento **`1008`**, e realiza backoff exponencial com resincronização REST ao reconectar.
+- **Proxy Web TLS (`metro.config.js`):** o middleware `/api-proxy` usa `https.Agent({ ca: [...tls.rootCertificates, fs.readFileSync(caPath, 'utf8')] })`, confiando simultaneamente em `../certs/cert.pem` (dev local/LAN) e nas CAs públicas do Node (túneis HTTPS como `cloudflared`).
+
+### 3.2 Proveniência Explícita e Separação ESP32 vs. App (`Comentário 2`)
+
+- **Modelo de Proveniência (`TelemetryOrigin` em `src/domain/types.ts` e `clinicalTelemetry.ts`):** todo dado carrega explicitamente `'live' | 'cached' | 'unavailable' | 'simulated'`.
+- **Eliminação Total de Fallbacks Fictícios:** removidos todos os números inventados (`22.4`, `51.0`, `12.0`) e o preenchimento artificial de `created_at` com `nowIso`. Valores `null` ou `"nan"` (ex.: falha transitória do DHT22) resultam em `origin: 'unavailable'` (`--` / `Indisponível`).
+- **Cache em Memória da Última Leitura Real (`useWardTelemetry.ts`):** quando o backend falha após leituras válidas na sessão, o app preserva os valores reais como `'cached'` exibindo **`Última leitura · HH:mm:ss`** com o `created_at` verdadeiro do servidor; no logout, o cache é descartado e os cards retornam a `Indisponível`.
+- **Badges `Simulado` e Blocos Separados (`ProvenanceBadge.tsx`):**
+  - `VitalCard` (**SpO₂** e **Frequência Cardíaca**), `SpO2TrendChart`, `CO2TrendChart` e o bloco de **CO₂** em `EnvironmentCard` exibem permanentemente o badge **`Simulado`** (pois não existem esses sensores nos ESP32 Wokwi).
+  - O bloco **Clima & Gás (`Canal 3499366`)** exibe apenas dados reais do hardware (`Ao vivo`, `Última leitura · HH:mm:ss` ou `Indisponível`).
+- **Separação Estrita de Atuação (`ActuatorStatusPanel.tsx`):** removida a mistura `acRaw === 1 || isCo2Critical` e `ventRaw === 1 || isCo2Critical`. Os 3 atuadores físicos (`Ar-condicionado`, `Umidificador`, `Ventilação`) refletem **exclusivamente** `field1..field3` do Canal `3540202`; as recomendações locais (`aumentar_exaustao` por CO₂ > 1000 ppm e `acionar_emergencia` por SpO₂ < 90%) são renderizadas em seção separada intitulada **"Ações/Alertas calculados no App (não confirmados pelo ESP32)"**.
+
+### 3.3 Unificação de Regras, Limiares e Módulos Canônicos (`Comentário 3 / Ponto 3`)
+
+- **Fonte Única de Verdade (`src/domain/thresholds.ts`):** centraliza `ESP32_CHANNELS`, `ESP32_SENSOR_LIMITS` (DHT22 `-40..80 °C`, `0..100%`; MQ-2 `0.1..100000 PPM`; `WINDOW_SIZE = 5`), `ESP32_ACTUATOR_THRESHOLDS` (`AC > 28.0 °C` padrão / `16.0–32.0 °C` configurável, `Umidificador < 40.0%`, `Ventilação > 2000.0 PPM`), `AC_THRESHOLD_PROTOCOL_LIMITS` (`-40..80 °C`), `ESP32_TIMINGS` (`15s` / `5s` / `16s`), `CLINICAL_VITAL_THRESHOLDS` e `CLINICAL_ENVIRONMENT_THRESHOLDS`, com justificativas documentadas (`THRESHOLD_DIVERGENCE_NOTES`) para cada divergência intencional entre conforto clínico e relé físico.
+- **Eliminação de Duplicação:** `clinicalTelemetry.ts`, `vitalsEvaluator.ts`, `environmentEvaluator.ts`, `slidingWindow.ts`, `streamQuality.ts`, `trendSeries.ts` e os gráficos consomem todos os mesmos limiares e avaliadores. Todos os hooks de API vivem de forma única em `src/api/hooks/` (`queryKeys.ts`, `useHealthStatus.ts`, `useChannels.ts`, `useLatestReadings.ts`, `useAcThreshold.ts`, `useReadingsWebSocket.ts`, `useWardTelemetry.ts`), com `src/api/queries.ts` reduzido a fachada de re-exportação e todas as telas e testes importando exatamente os mesmos módulos.
+
+### 3.4 Controle Ponta a Ponta do Limite do Ar-Condicionado (`Comentário 3 / Ponto 4`)
+
+- **Hooks de Consulta e Mutação (`src/api/hooks/useAcThreshold.ts`):**
+  - `useAcThresholdStatus` (`GET /api/v1/actuators/ac-threshold`): ativa polling curto (`3 s`) **apenas** enquanto `status === 'sent'` e é invalidado instantaneamente quando o WSS recebe uma leitura do Canal `3540202`.
+  - `useUpdateAcThreshold` (`POST /api/v1/actuators/ac-threshold`): trata `202 Accepted` atualizando imediatamente o cache para `sent`, e propaga `ApiError` com status e `detail` reais para `403`, `422`, `401`, `502`/`503`/`504`.
+- **Interface de Controle e Confirmação (`AcThresholdControlCard.tsx`):**
+  - Exibe `applied_threshold_c` confirmado (`field4`), faixa recomendada (`16.0 °C – 32.0 °C`), botões `−` / `+` (`0.5 °C`) e campo numérico com suporte a valores fora de `16–32 °C` (com aviso não bloqueante) para demonstrar rejeição pelo ESP32 (`35.0 °C` → `field6 = 0`) e validação de protocolo (`95 °C` → `422`).
+  - Distingue visualmente os 4 estados:
+    - **`idle`:** sem comando pendente; mostra o limite confirmado atual (ou `-- (Indisponível)` antes da primeira leitura do Canal `3540202`).
+    - **`sent`:** *"Configuração enviada (`<requested_threshold_c> °C` · aguardando confirmação do ESP32)"*, mantendo o último valor confirmado (`applied_threshold_c`) visível.
+    - **`applied`:** *"Configuração aplicada pelo dispositivo (`<applied_threshold_c> °C` às `<confirmed_at>`)"*.
+    - **`rejected`:** *"Configuração rejeitada pelo dispositivo (limite `<requested_threshold_c> °C` fora da faixa `<device_min_c>–<device_max_c> °C`; mantido `<applied_threshold_c> °C`)"*.
+  - **Demonstração de RBAC para `viewer`:** mantém o botão de envio clicável com aviso informativo, permitindo comprovar ao vivo a rejeição **`403 Forbidden`** (*"Permissão insuficiente: requer papel operator"*) devolvida pelo backend.
+
+### 3.5 Funcionalidades Clínicas e Ubíquas Preservadas (Slices 1–3)
+
+- **Janelas Deslizantes em Tempo de Evento (`slidingWindow.ts` e `streamQuality.ts`):** deduplicação por `seq_id`/`entry_id`, contabilização de pacotes fora de ordem, algoritmo de dois ponteiros (`[t_i - windowMs, t_i]`) sobre médias não arredondadas (`30s` para SpO₂ `< 90%`, `5 min` para CO₂ `> 1000 ppm`) e *watermark* de atualidade (`60s` / `120s`).
+- **Gráficos Universais e Registro Cronológico (`SpO2TrendChart`, `CO2TrendChart`, `ClinicalEventLog`):** série bruta + média móvel, linha de referência tracejada nos limiares críticos, largura responsiva via `onLayout` e feedback háptico no mobile.
+- **Contexto Circadiano e Gestos (`useWardContextSensor.ts`, `WardContextBanner.tsx`, `WardThemeProvider.tsx`):** `LightSensor` com histerese (`< 30 lx` Night Rest, `30–44 lx` histerese, `≥ 45 lx` Daylight Clinical, `> 250 lx` alerta de distúrbio do sono), `Accelerometer` (`pickedUp` `≥ 0.35g`, *shake-to-acknowledge* `≥ 2.2g` com *cooldown* de `1000 ms` sem silenciar alarmes críticos) e simulador completo na Web.
+- **Modo de Demonstração Clínica:** botão **`Simular anomalia`** no cabeçalho alterna os fluxos simulados (`baseline` ↔ `anomaly`) sem adulterar os dados reais do ESP32.
+
+---
+
+## 4. Mapa de Endpoints, Canais e Contratos OpenAPI 3.1
+
+O schema OpenAPI completo exportado de `https://127.0.0.1:8443/openapi.json` vive em `docs/openapi.json` e gera `src/api/schema.d.ts` via `pnpm generate:api`. Todos os tipos em `src/api/types.ts` (`Channel`, `FieldMetadata`, `Reading`, `Role`, `LoginPayload`, `TokenResponse`, `AcConfigStatus`, `AcThresholdPayload`, `AcThresholdStatus`, `HTTPValidationError`) são derivados diretamente desse schema, sem workarounds manuais.
+
+| Endpoint | Autenticação / Papel | Hook / Cliente no Frontend | Função |
+| --- | --- | --- | --- |
+| `GET /health` | Público | `useHealthStatus` | Liveness HTTPS da API (`200 {"status":"ok"}`); pré-requisito para habilitar queries protegidas. |
+| `POST /api/v1/auth/login` | Público | `loginWithCredentials` (`AuthProvider`) | Troca `username`/`password` por JWT HS256 (`TokenResponse`); retorna `401` ou `503`. |
+| `GET /api/v1/channels` | Bearer (`viewer` \| `operator`) | `useChannels` | Metadados dos canais `3499366` (`field1..field3`) e `3540202` (`field1..field6`). |
+| `GET /api/v1/channels/{id}/readings` | Bearer (`viewer` \| `operator`) | `useLatestReadings` | Histórico paginado (`limit`, `field`, `start`, `end`) a cada 15 s + cache em memória. |
+| `GET /api/v1/channels/{id}/latest` | Bearer (`viewer` \| `operator`) | `useLatestChannelReading` | Última leitura persistida do canal. |
+| `GET /api/v1/actuators/ac-threshold` | Bearer (`viewer` \| `operator`) | `useAcThresholdStatus` | Reconcilia último `field4..field6` do Canal `3540202` e retorna `AcThresholdStatus`. |
+| `POST /api/v1/actuators/ac-threshold` | Bearer (**`operator`**) | `useUpdateAcThreshold` | Enfileira comando no TalkBack (`202 Accepted` → `status: "sent"`; `403` para `viewer`; `422` fora de `-40..80 °C`). |
+| `WSS /api/v1/ws/readings?token=<jwt>` | Token query/header (`viewer` \| `operator`) | `useReadingsWebSocket` / `wsClient.ts` | Push em tempo real dos canais `3499366` e `3540202`; rejeita token ausente/inválido (`1008`). |
+
+---
+
+## 5. Verificação Automatizada e Auditoria Multiplataforma
+
+1. **Qualidade Estática e Unitária (`marco-4-frontend/`):**
+   - `pnpm lint` (ESLint Expo — `0` erros/avisos) e `pnpm typecheck` (`tsc --noEmit` — `0` erros).
+   - `pnpm test` (`jest-expo`): **14 suítes, 171 testes** cobrindo `thresholds.ts`, avaliadores clínicos/ambientais, janelas deslizantes, proveniência sem fallbacks fictícios, separação ESP32 vs. App, middleware Bearer/`401`, cliente WSS/`1008`, `AuthSessionPanel`, `AcThresholdControlCard` (`202`, `applied`, `rejected`, `403`, `422`), gráficos, sensores e `WardDashboardScreen`.
+2. **Integração Real Front-to-Back em HTTPS/WSS (`pnpm test:integration`):**
+   - `scripts/run-integration.js` + `scripts/start-backend.js` configuram `NODE_EXTRA_CA_CERTS` apontando para `../certs/cert.pem`, sobem o **FastAPI real** de `../backend` sobre TLS com stub local ThingSpeak/TalkBack isolado e executam **2 suítes (13 testes)** com `fetch` e `WebSocket` nativos do Node restaurados em `jest.integration.environment.js` / `jest.integration.setup.js`.
+   - Valida: `/health` público (`200`), `/channels` sem token (`401`), login inválido (`401`), `viewer` leitura (`200`) vs. escrita (`403`), `operator` envio de limite AC (`202 sent`) e protocolo inválido (`422`), `WSS` rejeitado sem token/token inválido e conectado com JWT válido, além da hidratação completa de `useWardTelemetry` e `WardDashboardScreen`.
+3. **Qualidade do Backend (`marco_4/backend/`):** `uv run ruff check`, `uv run ruff format --check` e `uv run pytest --cov` (cobertura mínima `95%`).
+4. **Auditoria em Navegador Real (`pnpm web`):** validada em **Desktop (`1440×900`)** e **Mobile (`390×844`)** confirmando login `401`, `viewer` `403`, `operator` `202 sent`, badges `Simulado`, zero erros de console/CORS/TLS e zero overflow horizontal (incluindo correção de `minWidth: 0` / `flexShrink: 0` nos campos de entrada e botões `−`/`+` para telas estreitas).
